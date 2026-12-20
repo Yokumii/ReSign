@@ -23,6 +23,7 @@ final class AppModel: ObservableObject {
     @Published var showLogin = false
     @Published var showSettings = false
     @Published var updateSourceAppID: UUID?
+    @Published var updateSourceGuestID: UUID?
     @Published var selectedDeviceID: String?
     @Published private(set) var verificationRequest: TwoFactorRequest?
     @Published private(set) var availableTeams: [Team] = []
@@ -104,6 +105,7 @@ final class AppModel: ObservableObject {
         updateTask = Task {
             while !Task.isCancelled {
                 await checkForUpdates()
+                await checkForGuestUpdates()
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
             }
         }
@@ -111,7 +113,10 @@ final class AppModel: ObservableObject {
 
     func scanDevices() async {
         guard !isScanning, !isBusy, startupError == nil else { return }
-        if await discoverDevices() { await refresh() }
+        if await discoverDevices() {
+            await refresh()
+            await pushPendingContainerGuests()
+        }
     }
 
     private func discoverDevices() async -> Bool {
@@ -737,8 +742,11 @@ final class AppModel: ObservableObject {
 
         do {
             try FileManager.default.copyItem(at: url, to: cached)
-            let info = try await Task.detached(priority: .userInitiated) {
-                try IPAService.inspect(IPAService.extract(cached, into: inspectionWork))
+            let (info, discovery, discoveryError) = try await Task.detached(priority: .userInitiated) {
+                let extracted = try IPAService.extract(cached, into: inspectionWork)
+                let info = try IPAService.inspect(extracted)
+                do { return (info, try IPAUpdateService.discover(in: extracted), String?.none) }
+                catch { return (info, IPAUpdateDiscovery(source: nil, candidates: []), error.localizedDescription) }
             }.value
 
             let existing = library.containerGuests.first(where: {
@@ -770,6 +778,13 @@ final class AppModel: ObservableObject {
                 updated.containerGuests[index].pendingPush = false
                 updated.containerGuests[index].lastPushedAt = Date()
                 updated.containerGuests[index].lastError = nil
+                updated.containerGuests[index].updateCandidates = discovery.candidates
+                if updated.containerGuests[index].updateSource == nil {
+                    updated.containerGuests[index].updateSource = discovery.source
+                }
+                updated.containerGuests[index].lastResolvedRelease = nil
+                updated.containerGuests[index].lastUpdateCheck = nil
+                updated.containerGuests[index].lastUpdateError = discoveryError
                 guestID = existing.id
             } else {
                 let guest = ContainerGuestApp(
@@ -782,7 +797,10 @@ final class AppModel: ObservableObject {
                     originalBundleID: snapshot.originalBundleID,
                     dataUUID: snapshot.dataUUID,
                     ipaFilename: filename,
-                    lastPushedAt: Date())
+                    lastPushedAt: Date(),
+                    updateSource: discovery.source,
+                    updateCandidates: discovery.candidates,
+                    lastUpdateError: discoveryError)
                 updated.containerGuests.append(guest)
                 guestID = guest.id
             }
@@ -797,6 +815,11 @@ final class AppModel: ObservableObject {
                 if let guest = library.containerGuests.first(where: { $0.id == guestID }) {
                     try? iconData.write(to: store.guestIconURL(for: guest), options: .atomic)
                 }
+            }
+            if let guest = library.containerGuests.first(where: { $0.id == guestID }),
+                let source = guest.updateSource
+            {
+                record("已绑定容器应用更新来源：\(source.title)")
             }
             record("已在容器内\(isUpgrade ? "覆盖更新" : "安装")：\(snapshot.name) \(snapshot.version)。请在 iPhone 上重新打开 LiveContainer 完成首次启动签名（覆盖前请确认目标应用已关闭）。")
         } catch {
@@ -960,6 +983,172 @@ final class AppModel: ObservableObject {
             record("备份「\(guest.name)」数据失败：\(message)")
             notice = message
         }
+    }
+
+    func saveGuestUpdateSource(_ input: String, pattern: String, enabled: Bool, guestID: UUID) throws {
+        guard !isCheckingUpdates, !isLoggingIn, startupError == nil else {
+            throw ReSignError("请等待当前更新检查完成后再保存。")
+        }
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source: AppUpdateSource?
+        if text.isEmpty { source = nil }
+        else { source = try IPAUpdateService.source(from: text, assetPattern: pattern.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        try updateGuest(guestID) {
+            $0.updateSource = source
+            $0.automaticUpdates = enabled
+            $0.lastUpdateCheck = nil
+            $0.lastUpdateError = nil
+            $0.lastResolvedRelease = nil
+        }
+        if let source { record("已保存容器应用更新来源：\(source.title)") }
+        else { record("已清除容器应用更新来源。") }
+        Task { await checkForGuestUpdates(guestID: guestID) }
+    }
+
+    func checkForGuestUpdates(guestID: UUID? = nil, force: Bool = false) async {
+        guard !isBusy, !isScanning, !isLoggingIn, startupError == nil, let store else { return }
+        let candidates = library.containerGuests.filter {
+            (guestID == nil || $0.id == guestID) && $0.updateSource != nil
+                && !($0.pendingPush && $0.previousIPAFilename != nil)
+                && (force || $0.automaticUpdates != false)
+                && (force || Date().timeIntervalSince($0.lastUpdateCheck ?? .distantPast) >= 3600)
+        }
+        guard !candidates.isEmpty else { return }
+        do {
+            isBusy = true
+            isCheckingUpdates = true
+            defer {
+                isCheckingUpdates = false
+                isBusy = false
+            }
+            for candidate in candidates {
+                guard let guest = library.containerGuests.first(where: { $0.id == candidate.id }),
+                    let source = guest.updateSource
+                else { continue }
+                guard !(guest.pendingPush && guest.previousIPAFilename != nil) else { continue }
+                let cached = store.ipaDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
+                let work = store.workDirectory.appendingPathComponent("lc-upd-\(UUID().uuidString)", isDirectory: true)
+                var committed = false
+                defer {
+                    removeTemporary(work)
+                    if !committed { removeTemporary(cached) }
+                }
+                do {
+                    try updateGuest(guest.id) { $0.lastUpdateCheck = Date() }
+                    let osVersion = connected.first { $0.udid == guest.deviceID }?.osVersion
+                        ?? library.devices.first { $0.id == guest.deviceID }?.osVersion
+                    let token: String?
+                    if source.kind == .github { token = try vault.read(String.self, key: "github-update-token") }
+                    else { token = nil }
+                    let release = try await IPAUpdateService.release(
+                        for: source, bundleID: guest.originalBundleID,
+                        osVersion: osVersion, githubToken: token)
+                    if !force, release.identifier == guest.lastResolvedRelease {
+                        try updateGuest(guest.id) { $0.lastUpdateError = nil }
+                        continue
+                    }
+                    record("检查容器应用更新：\(guest.name)")
+                    try await IPAUpdateService.download(release, to: cached)
+                    let info = try await Task.detached(priority: .utility) {
+                        try IPAUpdateService.inspectUpdate(
+                            cached, into: work, release: release,
+                            originalBundleID: guest.originalBundleID, osVersion: osVersion)
+                    }.value
+                    guard IPAUpdateService.isNewer(
+                        version: info.version, build: info.buildVersion,
+                        thanVersion: guest.version, buildVersion: guest.buildVersion)
+                    else {
+                        try updateGuest(guest.id) {
+                            $0.lastResolvedRelease = release.identifier
+                            $0.lastUpdateError = nil
+                        }
+                        if force { record("\(guest.name) 没有更高版本的 IPA。") }
+                        continue
+                    }
+                    let oldPrevious = guest.previousIPAFilename
+                    try updateGuest(guest.id) {
+                        $0.previousIPAFilename = guest.ipaFilename
+                        $0.ipaFilename = cached.lastPathComponent
+                        $0.name = info.name
+                        $0.version = info.version
+                        $0.buildVersion = info.buildVersion
+                        $0.pendingPush = true
+                        $0.lastError = nil
+                        $0.lastResolvedRelease = release.identifier
+                        $0.lastUpdateError = nil
+                    }
+                    committed = true
+                    if let oldPrevious, oldPrevious != guest.ipaFilename {
+                        removeCachedIPA(oldPrevious, store: store)
+                    }
+                    if let iconData = try? await Task.detached(priority: .utility, operation: {
+                        try IPAIconService.extract(from: cached)
+                    }).value, let image = NSImage(data: iconData) {
+                        containerGuestIcons[guest.id] = image
+                        try? iconData.write(to: store.guestIconURL(for: guest), options: .atomic)
+                    }
+                    record("已下载容器应用更新：\(info.name) \(info.version)，等待设备就绪后覆盖推送。")
+                } catch {
+                    let message = userMessage(error)
+                    record("\(guest.name) 更新检查失败：\(message)")
+                    do { try updateGuest(guest.id) { $0.lastUpdateError = message } }
+                    catch { startupError = "无法保存更新状态：\(userMessage(error))"; break }
+                }
+            }
+        }
+        await pushPendingContainerGuests()
+    }
+
+    func pushPendingContainerGuests() async {
+        guard !isBusy, !isScanning, !isLoggingIn, startupError == nil, let store else { return }
+        let pending = library.containerGuests.filter { $0.pendingPush && $0.ipaFilename != nil }
+        guard !pending.isEmpty else { return }
+        isBusy = true
+        defer { isBusy = false }
+        for item in pending {
+            guard let guest = library.containerGuests.first(where: { $0.id == item.id }),
+                let host = library.apps.first(where: { $0.id == guest.hostAppID }),
+                let filename = guest.ipaFilename,
+                containerReadOnlyReasons[host.id] == nil,
+                let device = connected.first(where: { $0.udid == host.deviceID && $0.trusted })
+            else { continue }
+            do {
+                let source = try store.ipaURL(filename: filename)
+                record("正在自动覆盖推送容器更新：\(guest.name) \(guest.version)")
+                let snapshot = try await liveContainer.installOrReplace(
+                    device: device, hostBundleID: host.bundleID,
+                    ipaURL: source,
+                    targetFolderName: guest.folderName,
+                    isUpgrade: true,
+                    workRoot: store.workDirectory,
+                    expectedOriginalBundleID: guest.originalBundleID)
+                try updateGuest(guest.id) {
+                    $0.name = snapshot.name
+                    $0.version = snapshot.version
+                    $0.buildVersion = snapshot.buildVersion
+                    $0.dataUUID = snapshot.dataUUID
+                    $0.patchRevision = nil
+                    $0.signID = nil
+                    $0.pendingPush = false
+                    $0.lastPushedAt = Date()
+                    $0.lastError = nil
+                }
+                record("已自动覆盖容器应用更新：\(snapshot.name) \(snapshot.version)。请在 iPhone 上打开 LiveContainer 完成签名。")
+            } catch {
+                let message = userMessage(error)
+                try? updateGuest(guest.id) { $0.lastError = message }
+                record("\(guest.name) 自动覆盖推送失败：\(message)")
+            }
+        }
+    }
+
+    private func updateGuest(_ id: UUID, _ body: (inout ContainerGuestApp) -> Void) throws {
+        var updated = library
+        guard let index = updated.containerGuests.firstIndex(where: { $0.id == id }) else {
+            throw ReSignError("找不到容器客体应用记录。")
+        }
+        body(&updated.containerGuests[index])
+        try commit(updated)
     }
 
     func revealData() { if let store { NSWorkspace.shared.open(store.root) } }

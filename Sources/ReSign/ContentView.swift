@@ -44,6 +44,13 @@ struct ContentView: View {
                     .preferredColorScheme(model.effectiveAppearance.colorScheme)
             }
         }
+        .sheet(isPresented: Binding(get: { model.updateSourceGuestID != nil },
+                                    set: { if !$0 { model.updateSourceGuestID = nil } })) {
+            if let guest = model.library.containerGuests.first(where: { $0.id == model.updateSourceGuestID }) {
+                UpdateSourceView(model: model, guest: guest)
+                    .preferredColorScheme(model.effectiveAppearance.colorScheme)
+            }
+        }
         .sheet(item: $model.exportCertificateHost) { host in
             ExportCertificateView(model: model, host: host)
                 .preferredColorScheme(model.effectiveAppearance.colorScheme)
@@ -732,14 +739,23 @@ private struct ContainerGuestCard: View {
                 }
                 Spacer(minLength: 12)
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text(guest.dataUUID == nil ? "待初始化数据" : "已关联容器")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(guest.dataUUID == nil ? Color.secondary : Color.green)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            palette.badgeBackground(guest.dataUUID == nil ? .secondary : .green),
-                            in: Capsule())
+                    if guest.pendingPush {
+                        Text("新版待推送")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(palette.badgeBackground(.accentColor), in: Capsule())
+                    } else {
+                        Text(guest.dataUUID == nil ? "待初始化数据" : "已关联容器")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(guest.dataUUID == nil ? Color.secondary : Color.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                palette.badgeBackground(guest.dataUUID == nil ? .secondary : .green),
+                                in: Capsule())
+                    }
                     if let pushed = guest.lastPushedAt {
                         Text("推送：\(pushed.formatted(date: .abbreviated, time: .shortened))")
                             .font(.caption)
@@ -759,6 +775,38 @@ private struct ContainerGuestCard: View {
                     .themedWarningSurface(cornerRadius: 10, palette: palette)
             }
 
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if let source = guest.updateSource {
+                        Label(guest.automaticUpdates == false ? "自动更新已暂停" : "每小时检查更新", systemImage: "arrow.down.circle")
+                        Text("·")
+                            .foregroundStyle(.tertiary)
+                        Text(source.title)
+                            .foregroundStyle(palette.subtlePrimaryText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Label("未绑定更新来源", systemImage: "link")
+                    }
+                }
+                if let checked = guest.lastUpdateCheck {
+                    Text("上次检查：\(checked.formatted(date: .abbreviated, time: .shortened))")
+                }
+                if guest.pendingPush {
+                    Text("新版 IPA 已就绪，设备就绪后将自动覆盖推送。")
+                        .foregroundStyle(Color.accentColor)
+                }
+                if let error = guest.lastUpdateError {
+                    Text("软件更新：\(error)")
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
             HStack(spacing: 10) {
                 if let uuid = guest.dataUUID {
                     Text("数据容器：\(uuid.prefix(8))…")
@@ -768,7 +816,14 @@ private struct ContainerGuestCard: View {
                 Spacer(minLength: 8)
                 GlassEffectContainer(spacing: 8) {
                     HStack(spacing: 8) {
-                        Button("覆盖重推") {
+                        Button(guest.updateSource == nil ? "填写更新来源…" : "更新来源…") {
+                            model.updateSourceGuestID = guest.id
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .disabled(model.isCheckingUpdates || model.isLoggingIn)
+
+                        Button(guest.pendingPush ? "立即推送新版" : "覆盖重推") {
                             Task { await model.repushContainerGuest(guestID: guest.id) }
                         }
                         .buttonStyle(.glass)
@@ -776,6 +831,10 @@ private struct ContainerGuestCard: View {
                         .disabled(guest.ipaFilename == nil || model.isBusy || model.isScanning || model.isLoggingIn)
 
                         Menu {
+                            Button("检查软件更新") {
+                                Task { await model.checkForGuestUpdates(guestID: guest.id, force: true) }
+                            }
+                            .disabled(guest.updateSource == nil || (guest.pendingPush && guest.previousIPAFilename != nil) || model.isScanning)
                             Button("备份数据容器…", action: onBackup)
                                 .disabled(guest.dataUUID == nil || model.isScanning)
                             if guest.previousIPAFilename != nil {

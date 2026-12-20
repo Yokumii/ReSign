@@ -173,9 +173,15 @@ enum IPAUpdateService {
 
     static func inspectUpdate(_ ipa: URL, into workspace: URL, release: IPARelease,
                               app: ManagedApp, osVersion: String?) throws -> IPAInfo {
+        try inspectUpdate(ipa, into: workspace, release: release,
+                          originalBundleID: app.originalBundleID, osVersion: osVersion)
+    }
+
+    static func inspectUpdate(_ ipa: URL, into workspace: URL, release: IPARelease,
+                              originalBundleID: String, osVersion: String?) throws -> IPAInfo {
         let extracted = try IPAService.extract(ipa, into: workspace)
         let info = try IPAService.inspect(extracted)
-        guard info.bundleID == app.originalBundleID else { throw ReSignError("新版 IPA 的原始 Bundle ID 不匹配，请重新选择更新来源。") }
+        guard info.bundleID == originalBundleID else { throw ReSignError("新版 IPA 的原始 Bundle ID 不匹配，请重新选择更新来源。") }
         if let version = release.version, version != info.version { throw ReSignError("下载 IPA 的版本与软件源声明不一致。") }
         if let build = release.build, build != info.buildVersion { throw ReSignError("下载 IPA 的构建号与软件源声明不一致。") }
         let plist = try IPAService.readPlist(extracted)
@@ -194,8 +200,12 @@ enum IPAUpdateService {
     }
 
     static func isNewer(version: String, build: String, than app: ManagedApp) -> Bool {
-        let comparison = compareVersions(version, app.version)
-        return comparison == .orderedDescending || (comparison == .orderedSame && compareVersions(build, app.buildVersion) == .orderedDescending)
+        isNewer(version: version, build: build, thanVersion: app.version, buildVersion: app.buildVersion)
+    }
+
+    static func isNewer(version: String, build: String, thanVersion currentVersion: String, buildVersion currentBuild: String) -> Bool {
+        let comparison = compareVersions(version, currentVersion)
+        return comparison == .orderedDescending || (comparison == .orderedSame && compareVersions(build, currentBuild) == .orderedDescending)
     }
 
     private static func compareVersions(_ left: String, _ right: String) -> ComparisonResult {
