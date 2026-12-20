@@ -28,12 +28,16 @@ final class AppModel: ObservableObject {
     @Published private(set) var availableTeams: [Team] = []
     @Published private(set) var hasGitHubToken = false
     @Published private(set) var previewAppearance: AppAppearance?
+    @Published private(set) var containerReadOnlyReasons: [UUID: String] = [:]
+    @Published private(set) var containerGuestIcons: [UUID: NSImage] = [:]
+    @Published var exportCertificateHost: ManagedApp?
 
     var effectiveAppearance: AppAppearance { previewAppearance ?? library.settings.appearance }
 
     private let vault = KeychainVault()
     private var store: LibraryStore?
     private var signing: SigningService?
+    private var liveContainer = LiveContainerService()
     private var scanTask: Task<Void, Never>?
     private var iconTask: Task<Void, Never>?
     private var loginTask: Task<Void, Never>?
@@ -51,6 +55,13 @@ final class AppModel: ObservableObject {
     var visibleApps: [ManagedApp] {
         guard let selectedDeviceID else { return library.apps }
         return library.apps.filter { $0.deviceID == selectedDeviceID }
+    }
+    var visibleContainerHosts: [ManagedApp] {
+        visibleApps.filter(\.isContainerHost)
+    }
+
+    func containerGuests(for host: ManagedApp) -> [ContainerGuestApp] {
+        library.containerGuests.filter { $0.hostAppID == host.id }
     }
 
     init() {
@@ -70,6 +81,14 @@ final class AppModel: ObservableObject {
         guard scanTask == nil, startupError == nil else { return }
         iconTask = Task {
             for app in library.apps { await loadAppIcon(for: app) }
+            if let store {
+                for guest in library.containerGuests {
+                    let cache = store.guestIconURL(for: guest)
+                    if let data = try? Data(contentsOf: cache), let image = NSImage(data: data) {
+                        containerGuestIcons[guest.id] = image
+                    }
+                }
+            }
         }
         scanTask = Task {
             do {
@@ -395,6 +414,7 @@ final class AppModel: ObservableObject {
                 stages[app.id] = .installing
                 try await DeviceService.install(ipa: artifact.ipa, device: device,
                                                  bundleID: app.bundleID, version: app.buildVersion)
+                let previousCertificate = app.lastCertificateSerial
                 try updateApp(app.id) {
                     $0.expiresAt = artifact.expiresAt
                     $0.lastInstalledAt = Date()
@@ -403,11 +423,19 @@ final class AppModel: ObservableObject {
                     $0.failedAttempts = 0
                     $0.nextAttemptAt = nil
                     $0.previousIPAFilename = nil
+                    $0.lastCertificateSerial = artifact.certificateSerial
                 }
                 if let previous = app.previousIPAFilename { removeCachedIPA(previous, store: store) }
                 stages[app.id] = .complete
                 let action = app.pendingInstall ? "安装完成" : "续签完成"
                 record("\(action)：\(app.name)，有效期至 \(artifact.expiresAt.formatted(date: .abbreviated, time: .shortened))")
+                if app.isContainerHost, let previousCertificate,
+                    previousCertificate.caseInsensitiveCompare(artifact.certificateSerial) != .orderedSame
+                {
+                    let warning = "「\(app.name)」的签名证书已变更，请重新导出 .p12 并导入 LiveContainer，以保证客体应用 JIT-less 签名有效。"
+                    record(warning)
+                    notice = warning
+                }
             } catch {
                 let message = userMessage(error)
                 stages[app.id] = .failed
@@ -586,16 +614,352 @@ final class AppModel: ObservableObject {
         do {
             let url = try store.sourceURL(for: app)
             let iconURL = try store.iconURL(for: app)
+            let obsoleteGuests = library.containerGuests.filter { $0.hostAppID == app.id }
             var updated = library
             updated.apps.removeAll { $0.id == app.id }
+            updated.containerGuests.removeAll { $0.hostAppID == app.id }
             try commit(updated)
             stages[app.id] = nil
             appIcons[app.id] = nil
+            containerReadOnlyReasons[app.id] = nil
+            for guest in obsoleteGuests {
+                containerGuestIcons[guest.id] = nil
+                removeTemporary(store.guestIconURL(for: guest))
+                if let filename = guest.ipaFilename { removeCachedIPA(filename, store: store) }
+                if let previous = guest.previousIPAFilename { removeCachedIPA(previous, store: store) }
+            }
             removeTemporary(url)
             removeTemporary(iconURL)
             if let previous = app.previousIPAFilename { removeCachedIPA(previous, store: store) }
             record("已停止托管：\(app.name)，设备上的应用仍保留。")
         } catch { notice = userMessage(error) }
+    }
+
+    // MARK: - LiveContainer Companion Management
+
+    func exportHostCertificate(host: ManagedApp, password: String) async throws -> Data {
+        guard let signing else { throw ReSignError("签名服务尚未初始化。") }
+        let data = try await signing.exportCertificateP12(teamID: host.teamID, password: password)
+        record("已导出 JIT-less 签名证书（.p12），请导入 LiveContainer 使用。")
+        return data
+    }
+
+    func refreshContainerGuests(hostID: UUID) async {
+        guard !isBusy, !isScanning, !isLoggingIn, startupError == nil, let store,
+            let host = library.apps.first(where: { $0.id == hostID && $0.isContainerHost })
+        else { return }
+        guard let device = connected.first(where: { $0.udid == host.deviceID && $0.trusted }) else {
+            notice = "请先连接并信任目标设备，再刷新 LiveContainer 容器应用列表。"
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let result = try await liveContainer.probe(
+                device: device, hostBundleID: host.bundleID, workRoot: store.workDirectory)
+            switch result {
+            case .readOnly(let reason):
+                containerReadOnlyReasons[host.id] = reason
+                record("\(host.name) 容器已切换为只读：\(reason)")
+            case .ready(let snapshots):
+                containerReadOnlyReasons[host.id] = nil
+                var updated = library
+                var matchedIDs: Set<UUID> = []
+                for snap in snapshots {
+                    if let index = updated.containerGuests.firstIndex(where: {
+                        $0.hostAppID == host.id && $0.folderName == snap.folderName
+                    }) {
+                        matchedIDs.insert(updated.containerGuests[index].id)
+                        updated.containerGuests[index].name = snap.name
+                        updated.containerGuests[index].version = snap.version
+                        updated.containerGuests[index].buildVersion = snap.buildVersion
+                        updated.containerGuests[index].originalBundleID = snap.originalBundleID
+                        updated.containerGuests[index].dataUUID = snap.dataUUID
+                        updated.containerGuests[index].patchRevision = snap.patchRevision
+                        updated.containerGuests[index].signID = snap.signID
+                    } else {
+                        let guest = ContainerGuestApp(
+                            deviceID: host.deviceID,
+                            hostAppID: host.id,
+                            folderName: snap.folderName,
+                            name: snap.name,
+                            version: snap.version,
+                            buildVersion: snap.buildVersion,
+                            originalBundleID: snap.originalBundleID,
+                            dataUUID: snap.dataUUID,
+                            patchRevision: snap.patchRevision,
+                            signID: snap.signID)
+                        matchedIDs.insert(guest.id)
+                        updated.containerGuests.append(guest)
+                    }
+                }
+                // Drop records removed externally on device only when they have no cached IPA or update source.
+                updated.containerGuests.removeAll { guest in
+                    guest.hostAppID == host.id && !matchedIDs.contains(guest.id)
+                        && guest.ipaFilename == nil && guest.updateSource == nil
+                }
+                try commit(updated)
+                record("已刷新 \(host.name) 容器：共识别 \(snapshots.count) 个客体应用。")
+            }
+        } catch {
+            let message = userMessage(error)
+            containerReadOnlyReasons[host.id] = message
+            record("刷新 \(host.name) 容器失败：\(message)")
+        }
+    }
+
+    func importContainerGuestIPA(_ url: URL, hostID: UUID) async {
+        guard startupError == nil, let store,
+            let host = library.apps.first(where: { $0.id == hostID && $0.isContainerHost })
+        else { return }
+        guard !isBusy, !isScanning, !isLoggingIn else {
+            notice = "当前正在执行扫描、登录或其他任务，请稍后再导入客体 IPA。"
+            return
+        }
+        guard let device = connected.first(where: { $0.udid == host.deviceID && $0.trusted }) else {
+            notice = "请先连接并信任目标设备，再导入客体 IPA 到 LiveContainer。"
+            return
+        }
+        guard containerReadOnlyReasons[host.id] == nil else {
+            notice = "容器当前处于只读保护状态，请先刷新并确认宿主状态正常。"
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+
+        let filename = "\(UUID().uuidString).ipa"
+        let cached = store.ipaDirectory.appendingPathComponent(filename)
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+
+        let inspectionWork = store.workDirectory.appendingPathComponent("lc-import-\(UUID().uuidString)", isDirectory: true)
+        defer { removeTemporary(inspectionWork) }
+
+        do {
+            try FileManager.default.copyItem(at: url, to: cached)
+            let info = try await Task.detached(priority: .userInitiated) {
+                try IPAService.inspect(IPAService.extract(cached, into: inspectionWork))
+            }.value
+
+            let existing = library.containerGuests.first(where: {
+                $0.hostAppID == host.id && $0.originalBundleID == info.bundleID
+            })
+            let isUpgrade = existing != nil
+            record("\(isUpgrade ? "正在容器内覆盖升级" : "正在容器内安装")：\(info.name) \(info.version)")
+            let snapshot = try await liveContainer.installOrReplace(
+                device: device, hostBundleID: host.bundleID,
+                ipaURL: cached,
+                targetFolderName: existing?.folderName,
+                isUpgrade: isUpgrade,
+                workRoot: store.workDirectory,
+                expectedOriginalBundleID: existing?.originalBundleID)
+
+            var updated = library
+            var previousToRemove: String?
+            let guestID: UUID
+            if let existing, let index = updated.containerGuests.firstIndex(where: { $0.id == existing.id }) {
+                previousToRemove = updated.containerGuests[index].previousIPAFilename
+                updated.containerGuests[index].previousIPAFilename = updated.containerGuests[index].ipaFilename
+                updated.containerGuests[index].ipaFilename = filename
+                updated.containerGuests[index].name = snapshot.name
+                updated.containerGuests[index].version = snapshot.version
+                updated.containerGuests[index].buildVersion = snapshot.buildVersion
+                updated.containerGuests[index].dataUUID = snapshot.dataUUID
+                updated.containerGuests[index].patchRevision = nil
+                updated.containerGuests[index].signID = nil
+                updated.containerGuests[index].pendingPush = false
+                updated.containerGuests[index].lastPushedAt = Date()
+                updated.containerGuests[index].lastError = nil
+                guestID = existing.id
+            } else {
+                let guest = ContainerGuestApp(
+                    deviceID: host.deviceID,
+                    hostAppID: host.id,
+                    folderName: snapshot.folderName,
+                    name: snapshot.name,
+                    version: snapshot.version,
+                    buildVersion: snapshot.buildVersion,
+                    originalBundleID: snapshot.originalBundleID,
+                    dataUUID: snapshot.dataUUID,
+                    ipaFilename: filename,
+                    lastPushedAt: Date())
+                updated.containerGuests.append(guest)
+                guestID = guest.id
+            }
+            try commit(updated)
+            if let previousToRemove, previousToRemove != filename {
+                removeCachedIPA(previousToRemove, store: store)
+            }
+            if let iconData = try? await Task.detached(priority: .utility, operation: {
+                try IPAIconService.extract(from: cached)
+            }).value, let image = NSImage(data: iconData) {
+                containerGuestIcons[guestID] = image
+                if let guest = library.containerGuests.first(where: { $0.id == guestID }) {
+                    try? iconData.write(to: store.guestIconURL(for: guest), options: .atomic)
+                }
+            }
+            record("已在容器内\(isUpgrade ? "覆盖更新" : "安装")：\(snapshot.name) \(snapshot.version)。请在 iPhone 上重新打开 LiveContainer 完成首次启动签名（覆盖前请确认目标应用已关闭）。")
+        } catch {
+            removeTemporary(cached)
+            let message = userMessage(error)
+            record("容器应用操作失败：\(message)")
+            notice = message
+        }
+    }
+
+    func repushContainerGuest(guestID: UUID) async {
+        guard !isBusy, !isScanning, !isLoggingIn, startupError == nil, let store,
+            let guest = library.containerGuests.first(where: { $0.id == guestID }),
+            let host = library.apps.first(where: { $0.id == guest.hostAppID }),
+            let filename = guest.ipaFilename
+        else { return }
+        guard let device = connected.first(where: { $0.udid == host.deviceID && $0.trusted }) else {
+            notice = "请先连接并信任目标设备。"
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let source = try store.ipaURL(filename: filename)
+            let snapshot = try await liveContainer.installOrReplace(
+                device: device, hostBundleID: host.bundleID,
+                ipaURL: source,
+                targetFolderName: guest.folderName,
+                isUpgrade: true,
+                workRoot: store.workDirectory,
+                expectedOriginalBundleID: guest.originalBundleID)
+            var updated = library
+            if let index = updated.containerGuests.firstIndex(where: { $0.id == guestID }) {
+                updated.containerGuests[index].name = snapshot.name
+                updated.containerGuests[index].version = snapshot.version
+                updated.containerGuests[index].buildVersion = snapshot.buildVersion
+                updated.containerGuests[index].dataUUID = snapshot.dataUUID
+                updated.containerGuests[index].patchRevision = nil
+                updated.containerGuests[index].signID = nil
+                updated.containerGuests[index].pendingPush = false
+                updated.containerGuests[index].lastPushedAt = Date()
+                updated.containerGuests[index].lastError = nil
+            }
+            try commit(updated)
+            record("已重推容器应用：\(snapshot.name) \(snapshot.version)。请在 iPhone 上打开 LiveContainer 完成签名。")
+        } catch {
+            let message = userMessage(error)
+            var updated = library
+            if let index = updated.containerGuests.firstIndex(where: { $0.id == guestID }) {
+                updated.containerGuests[index].lastError = message
+                try? commit(updated)
+            }
+            record("\(guest.name) 重推失败：\(message)")
+            notice = message
+        }
+    }
+
+    func restorePreviousGuestIPA(guestID: UUID) async {
+        guard !isBusy, !isScanning, !isLoggingIn, startupError == nil, let store,
+            let guest = library.containerGuests.first(where: { $0.id == guestID }),
+            let host = library.apps.first(where: { $0.id == guest.hostAppID }),
+            let previous = guest.previousIPAFilename
+        else { return }
+        guard let device = connected.first(where: { $0.udid == host.deviceID && $0.trusted }) else {
+            notice = "请先连接并信任目标设备。"
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let source = try store.ipaURL(filename: previous)
+            let snapshot = try await liveContainer.installOrReplace(
+                device: device, hostBundleID: host.bundleID,
+                ipaURL: source,
+                targetFolderName: guest.folderName,
+                isUpgrade: true,
+                workRoot: store.workDirectory,
+                expectedOriginalBundleID: guest.originalBundleID)
+            var updated = library
+            let currentIPA = guest.ipaFilename
+            if let index = updated.containerGuests.firstIndex(where: { $0.id == guestID }) {
+                updated.containerGuests[index].ipaFilename = previous
+                updated.containerGuests[index].previousIPAFilename = nil
+                updated.containerGuests[index].name = snapshot.name
+                updated.containerGuests[index].version = snapshot.version
+                updated.containerGuests[index].buildVersion = snapshot.buildVersion
+                updated.containerGuests[index].dataUUID = snapshot.dataUUID
+                updated.containerGuests[index].lastPushedAt = Date()
+                updated.containerGuests[index].lastError = nil
+                updated.containerGuests[index].automaticUpdates = false
+            }
+            try commit(updated)
+            if let currentIPA { removeCachedIPA(currentIPA, store: store) }
+            record("已回滚容器应用：\(snapshot.name) \(snapshot.version)，并暂停自动更新。")
+        } catch {
+            let message = userMessage(error)
+            record("\(guest.name) 回滚失败：\(message)")
+            notice = message
+        }
+    }
+
+    func uninstallContainerGuest(guestID: UUID, deleteData: Bool) async {
+        guard !isBusy, !isScanning, !isLoggingIn, startupError == nil, let store,
+            let guest = library.containerGuests.first(where: { $0.id == guestID }),
+            let host = library.apps.first(where: { $0.id == guest.hostAppID })
+        else { return }
+        guard let device = connected.first(where: { $0.udid == host.deviceID && $0.trusted }) else {
+            notice = "请先连接并信任目标设备。"
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            try await liveContainer.uninstall(
+                device: device, hostBundleID: host.bundleID,
+                folderName: guest.folderName, dataUUID: guest.dataUUID, deleteData: deleteData)
+            var updated = library
+            updated.containerGuests.removeAll { $0.id == guestID }
+            try commit(updated)
+            containerGuestIcons[guestID] = nil
+            removeTemporary(store.guestIconURL(for: guest))
+            if let ipa = guest.ipaFilename { removeCachedIPA(ipa, store: store) }
+            if let prev = guest.previousIPAFilename { removeCachedIPA(prev, store: store) }
+            record("已从容器卸载：\(guest.name)\(deleteData ? "（并清理数据容器）" : "（保留数据容器）")。")
+        } catch {
+            let message = userMessage(error)
+            record("卸载 \(guest.name) 失败：\(message)")
+            notice = message
+        }
+    }
+
+    func backupContainerGuestData(guestID: UUID, to destination: URL) async {
+        guard !isBusy, !isScanning, !isLoggingIn, startupError == nil,
+            let guest = library.containerGuests.first(where: { $0.id == guestID }),
+            let host = library.apps.first(where: { $0.id == guest.hostAppID }),
+            let dataUUID = guest.dataUUID, !dataUUID.isEmpty
+        else {
+            notice = "未找到该客体应用的数据容器 ID，无法备份。"
+            return
+        }
+        guard let device = connected.first(where: { $0.udid == host.deviceID && $0.trusted }) else {
+            notice = "请先连接并信任目标设备。"
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+        let target = destination.appendingPathComponent("\(guest.name)-\(dataUUID)", isDirectory: true)
+        do {
+            let skipped = try await liveContainer.backupData(
+                device: device, hostBundleID: host.bundleID,
+                dataUUID: dataUUID, to: target)
+            if skipped > 0 {
+                let message = "已备份「\(guest.name)」的数据容器至：\(target.lastPathComponent)（已跳过 \(skipped) 个符号链接或受系统保护的条目）"
+                record(message)
+                notice = message
+            } else {
+                record("已备份「\(guest.name)」的数据容器至：\(target.lastPathComponent)")
+            }
+        } catch {
+            let message = userMessage(error)
+            record("备份「\(guest.name)」数据失败：\(message)")
+            notice = message
+        }
     }
 
     func revealData() { if let store { NSWorkspace.shared.open(store.root) } }

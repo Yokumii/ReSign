@@ -21,6 +21,26 @@ struct SignedArtifact: Sendable {
     let ipa: URL
     let workspace: URL
     let expiresAt: Date
+    let certificateSerial: String
+}
+
+enum LiveContainerHost {
+    static let bundleID = "com.kdt.livecontainer"
+    static let knownBundleIDs: Set<String> = [
+        "com.kdt.livecontainer",
+        "com.kdt.livecontainer2",
+        "com.kdt.livecontainer3",
+    ]
+    static let optionalExtensionEntitlements: Set<String> = [
+        "com.apple.developer.healthkit",
+        "com.apple.developer.healthkit.access",
+        "com.apple.developer.healthkit.background-delivery",
+        "com.apple.developer.kernel.increased-memory-limit",
+    ]
+
+    static func matches(originalBundleID: String) -> Bool {
+        knownBundleIDs.contains(originalBundleID)
+    }
 }
 
 actor SigningService {
@@ -73,6 +93,35 @@ actor SigningService {
     }
 
     func logout() throws { try vault.remove("account") }
+
+    func exportCertificateP12(teamID: String, password: String) throws -> Data {
+        let trimmed = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw ReSignError("请先设置非空的导出密码，以保护导出的签名证书私钥。")
+        }
+        let key = "certificate-" + teamID
+        guard let saved = try vault.read(SavedCertificate.self, key: key) else {
+            throw ReSignError("尚未找到该团队的签名证书。请先完成一次宿主应用签名或续签后再导出。")
+        }
+        guard
+            let certificate = X509Certificate(
+                data: saved.certificate,
+                metadata: saved.identifier.map { ["identifier": $0] } ?? [:])
+        else {
+            throw ReSignError("无法解析钥匙串中的签名证书。")
+        }
+        let keyStore = KeyStore(certificate: certificate, privateKey: saved.privateKey)
+        return try keyStore.exportP12(password: trimmed)
+    }
+
+    func savedCertificateSerial(teamID: String) throws -> String? {
+        guard let saved = try vault.read(SavedCertificate.self, key: "certificate-" + teamID),
+            let certificate = X509Certificate(
+                data: saved.certificate,
+                metadata: saved.identifier.map { ["identifier": $0] } ?? [:])
+        else { return nil }
+        return certificate.serialNumber
+    }
 
     func sign(
         app: ManagedApp, device: ConnectedDevice, source: URL, workRoot: URL,
@@ -168,11 +217,17 @@ actor SigningService {
             await stage(.signing)
             try IPAService.normalizeExtensionVersions(info)
             try IPAService.rewriteBundleIDs(targets)
+            let optionalEntitlements =
+                LiveContainerHost.matches(originalBundleID: app.originalBundleID)
+                ? LiveContainerHost.optionalExtensionEntitlements : []
             let signer = AppBundleSigner(
-                team: account.team, keyStore: certificate, appGroupIdentifiers: groupIdentifiers)
+                team: account.team, keyStore: certificate, appGroupIdentifiers: groupIdentifiers,
+                optionalExtensionEntitlements: optionalEntitlements)
             try await signer.signApp(at: appURL, provisioningProfiles: profiles)
             let ipa = try FileManager.default.zipAppBundle(at: appURL, compressionLevel: .fastest)
-            return SignedArtifact(ipa: ipa, workspace: workspace, expiresAt: expiry)
+            return SignedArtifact(
+                ipa: ipa, workspace: workspace, expiresAt: expiry,
+                certificateSerial: certificate.serialNumber)
         } catch {
             try? FileManager.default.removeItem(at: workspace)
             throw Self.classify(error)

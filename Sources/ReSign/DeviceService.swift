@@ -69,3 +69,135 @@ enum DeviceService {
         }.value
     }
 }
+
+struct ContainerEntry: Decodable, Sendable, Equatable {
+    let name: String
+    let isDirectory: Bool
+    let size: UInt64
+}
+
+protocol ContainerTransport: Sendable {
+    func list(device: ConnectedDevice, hostBundleID: String, relativePath: String) async throws -> [ContainerEntry]
+    func readFile(device: ConnectedDevice, hostBundleID: String, relativePath: String, to localURL: URL) async throws
+    func pullDirectory(device: ConnectedDevice, hostBundleID: String, relativePath: String, to localURL: URL) async throws -> Int
+    func pushDirectory(device: ConnectedDevice, hostBundleID: String, from localURL: URL, to relativePath: String) async throws
+    func replaceDirectory(
+        device: ConnectedDevice, hostBundleID: String,
+        from localURL: URL, stagingPath: String, targetPath: String, backupPath: String
+    ) async throws
+    func remove(device: ConnectedDevice, hostBundleID: String, relativePath: String) async throws
+}
+
+struct DeviceContainerTransport: ContainerTransport {
+    func list(device: ConnectedDevice, hostBundleID: String, relativePath: String) async throws -> [ContainerEntry] {
+        try validateRelativePath(relativePath, allowEmpty: true)
+        return try await Task.detached(priority: .userInitiated) {
+            var error: UnsafeMutablePointer<CChar>?
+            let json = withOptionalCString(device.networkAddress) { address in
+                rs_container_list_json(device.udid, address, hostBundleID, relativePath, &error)
+            }
+            defer { rs_free(error); rs_free(json) }
+            guard let json else {
+                throw ReSignError(error.map { String(cString: $0) } ?? "读取容器目录失败。")
+            }
+            return try JSONDecoder().decode([ContainerEntry].self, from: Data(String(cString: json).utf8))
+        }.value
+    }
+
+    func readFile(device: ConnectedDevice, hostBundleID: String, relativePath: String, to localURL: URL) async throws {
+        try validateRelativePath(relativePath, allowEmpty: false)
+        try await Task.detached(priority: .userInitiated) {
+            var error: UnsafeMutablePointer<CChar>?
+            let result = withOptionalCString(device.networkAddress) { address in
+                rs_container_read_file(device.udid, address, hostBundleID, relativePath, localURL.path, &error)
+            }
+            defer { rs_free(error) }
+            guard result == 0 else {
+                throw ReSignError(error.map { String(cString: $0) } ?? "读取容器文件失败。")
+            }
+        }.value
+    }
+
+    func pullDirectory(device: ConnectedDevice, hostBundleID: String, relativePath: String, to localURL: URL) async throws -> Int {
+        try validateRelativePath(relativePath, allowEmpty: false)
+        return try await Task.detached(priority: .userInitiated) {
+            var error: UnsafeMutablePointer<CChar>?
+            let result = withOptionalCString(device.networkAddress) { address in
+                rs_container_pull_dir(device.udid, address, hostBundleID, relativePath, localURL.path, &error)
+            }
+            defer { rs_free(error) }
+            guard result >= 0 else {
+                throw ReSignError(error.map { String(cString: $0) } ?? "备份容器目录失败。")
+            }
+            return Int(result)
+        }.value
+    }
+
+    func pushDirectory(device: ConnectedDevice, hostBundleID: String, from localURL: URL, to relativePath: String) async throws {
+        try validateRelativePath(relativePath, allowEmpty: false)
+        try await Task.detached(priority: .userInitiated) {
+            var error: UnsafeMutablePointer<CChar>?
+            let result = withOptionalCString(device.networkAddress) { address in
+                rs_container_push_dir(device.udid, address, hostBundleID, localURL.path, relativePath, &error)
+            }
+            defer { rs_free(error) }
+            guard result == 0 else {
+                throw ReSignError(error.map { String(cString: $0) } ?? "上传目录到容器失败。")
+            }
+        }.value
+    }
+
+    func replaceDirectory(
+        device: ConnectedDevice, hostBundleID: String,
+        from localURL: URL, stagingPath: String, targetPath: String, backupPath: String
+    ) async throws {
+        try validateRelativePath(stagingPath, allowEmpty: false)
+        try validateRelativePath(targetPath, allowEmpty: false)
+        try validateRelativePath(backupPath, allowEmpty: false)
+        try await Task.detached(priority: .userInitiated) {
+            var error: UnsafeMutablePointer<CChar>?
+            let result = withOptionalCString(device.networkAddress) { address in
+                rs_container_replace_dir(
+                    device.udid, address, hostBundleID, localURL.path,
+                    stagingPath, targetPath, backupPath, &error)
+            }
+            defer { rs_free(error) }
+            guard result == 0 else {
+                throw ReSignError(error.map { String(cString: $0) } ?? "覆盖更新容器应用失败。")
+            }
+        }.value
+    }
+
+    func remove(device: ConnectedDevice, hostBundleID: String, relativePath: String) async throws {
+        try validateRelativePath(relativePath, allowEmpty: false)
+        try await Task.detached(priority: .userInitiated) {
+            var error: UnsafeMutablePointer<CChar>?
+            let result = withOptionalCString(device.networkAddress) { address in
+                rs_container_remove(device.udid, address, hostBundleID, relativePath, &error)
+            }
+            defer { rs_free(error) }
+            guard result == 0 else {
+                throw ReSignError(error.map { String(cString: $0) } ?? "删除容器目录失败。")
+            }
+        }.value
+    }
+
+    private func validateRelativePath(_ path: String, allowEmpty: Bool) throws {
+        if path.isEmpty {
+            guard allowEmpty else { throw ReSignError("容器路径不能为空。") }
+            return
+        }
+        guard !path.hasPrefix("/"), !path.contains("\\"), !path.contains("\0") else {
+            throw ReSignError("容器相对路径无效。")
+        }
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw ReSignError("容器相对路径包含非法组件。")
+        }
+    }
+}
+
+private func withOptionalCString<T>(_ value: String?, _ body: (UnsafePointer<CChar>?) -> T) -> T {
+    if let value { return value.withCString { body($0) } }
+    return body(nil)
+}

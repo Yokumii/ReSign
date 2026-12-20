@@ -26,6 +26,7 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
     public let team: Team
     public let keyStore: KeyStore
     public let appGroupIdentifiers: [String: String]?
+    public let optionalExtensionEntitlements: Set<String>
 
     private enum SigningTargetType: CustomStringConvertible {
         case mainAppBundleDirectory
@@ -56,10 +57,16 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
         }
     }
 
-    public init(team: Team, keyStore: KeyStore, appGroupIdentifiers: [String: String]? = nil) {
+    public init(
+        team: Team,
+        keyStore: KeyStore,
+        appGroupIdentifiers: [String: String]? = nil,
+        optionalExtensionEntitlements: Set<String> = []
+    ) {
         self.team = team
         self.keyStore = keyStore
         self.appGroupIdentifiers = appGroupIdentifiers
+        self.optionalExtensionEntitlements = optionalExtensionEntitlements
     }
 
     public func signApp(at appURL: URL, provisioningProfiles profiles: [ProvisioningProfile], progress: Progress? = nil) async throws {
@@ -104,7 +111,8 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
                     "get-task-allow", "keychain-access-groups", appGroupsKey,
                 ]
                 let missing = applicationEntitlements.keys.filter {
-                    !managedKeys.contains($0) && matchedProfile.entitlements[$0] == nil
+                    !managedKeys.contains($0) && !optionalExtensionEntitlements.contains($0)
+                        && matchedProfile.entitlements[$0] == nil
                 }.sorted()
                 guard missing.isEmpty else {
                     throw SignerError.invalidApp(

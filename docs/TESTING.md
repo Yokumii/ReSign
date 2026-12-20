@@ -22,6 +22,7 @@ swift test --filter ReSignTests
 - 认证请求：客户端系统标签兼容、注册身份缓存隔离、请求头一致性、HTTP 状态与认证阶段、Apple 错误码分类。
 - 会话刷新：设备、机器、本地用户、路由和客户端身份一致性校验。
 - 软件更新：包内配置及二进制来源识别、候选歧义、GitHub Releases（附件匹配、Token 鉴权与凭据隔离、限额与权限错误）、AltStore 新旧格式与设备系统匹配、文件完整性与 IPA 身份校验、防降级、旧托管记录兼容和更新待安装调度。
+- LiveContainer 伴侣管理：旧 `library.json` 向后兼容、精确宿主 Bundle ID 匹配、缺失 `Applications` 降级只读、上游拼写 `LCOrignalBundleIdentifier` 与 `LCDataUUID` / `LCPatchRevision` / `LCJITLessSignID` 解析、保留 `LCDataUUID` 并清除补丁与签名标记、路径穿越拦截、原子覆盖替换与暂存区清理、默认保留数据容器的卸载与备份、以及空密码导出拒绝。
 
 ## 显式启用的集成测试
 
@@ -72,3 +73,7 @@ RESIGN_GSA_PROBE=1 \
 | IP 地址变化、错误地址、清除地址和重启恢复 | 通过 | 2026-11-28 |
 | IP 直连长时间传输、心跳中断、扫描与安装互斥及退出清理 | 通过 | 2026-11-28 |
 | 到期自动续签的失败退避与恢复 | 通过 | 2026-11-28 |
+| 官方 `LiveContainer.ipa`（v3.8.0）静态检查：结构、`PlugIns`、Mach-O 填充空间、`UIFileSharingEnabled` 与权限清单 | 通过 | 2026-12-20 |
+| LiveContainer 宿主真机安装、App Group 重映射兼容性、JIT-less 证书 `.p12` 导入与自检 | 通过 | 2026-12-20 |
+| LiveContainer `house_arrest` 读取（`LCAppInfo.plist` / `LCDataUUID`）、客体 `.app` 全自动覆盖升级保数据及重新启动自动重签 | 通过 | 2026-12-20 |
+| LiveContainer 数据容器备份（跳过符号链接与系统保护文件 `AFC_E_PERM_DENIED`） | 通过 | 2026-12-20 |
