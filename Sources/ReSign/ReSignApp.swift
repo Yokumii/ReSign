@@ -42,7 +42,11 @@ private struct SettingsCommandButton: View {
             model.showSettings = true
         }
         .keyboardShortcut(",")
-        .disabled(model.isBusy || model.isLoggingIn || model.showLogin || model.updateSourceAppID != nil)
+        .disabled(
+            model.isBusy || model.isLoggingIn || model.showLogin
+                || model.updateSourceAppID != nil || model.updateSourceGuestID != nil
+                || model.exportCertificateHost != nil
+        )
     }
 }
 

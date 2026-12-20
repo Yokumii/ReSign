@@ -4,6 +4,7 @@ import ServiceManagement
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var settings: AppSettings
     @State private var launchAtLogin: Bool
     @State private var serviceMessage: String?
@@ -11,6 +12,8 @@ struct SettingsView: View {
     @State private var tokenMessage: String?
     @State private var tokenMessageIsError = false
     @State private var errorMessage: String?
+
+    private var palette: ThemePalette { ThemePalette(colorScheme: colorScheme) }
 
     init(model: AppModel) {
         self.model = model
@@ -35,7 +38,12 @@ struct SettingsView: View {
                 Toggle("登录 Mac 时启动", isOn: Binding(get: { launchAtLogin }, set: { updateLoginItem($0) }))
                 Text("关闭主窗口后，菜单栏中的 ReSign 会继续运行。Mac 唤醒和设备重新连接时也会处理到期任务。")
                     .font(.caption).foregroundStyle(.secondary)
-                if let serviceMessage { Text(serviceMessage).font(.caption).foregroundStyle(.orange) }
+                if let serviceMessage {
+                    Text(serviceMessage)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                }
             }
             Section("Apple 认证") {
                 Picker("Anisette 来源", selection: $settings.anisetteSource) {
@@ -56,7 +64,7 @@ struct SettingsView: View {
             Section("GitHub 软件更新") {
                 SecureField("GitHub Token", text: $githubToken,
                             prompt: Text(model.hasGitHubToken ? "已保存，填写新 Token 可替换" : "填写 Personal Access Token"))
-                GlassEffectContainer(spacing: 8) {
+                GlassEffectContainer(spacing: 0) {
                     HStack(spacing: 8) {
                         Button("保存 Token") {
                             do {
@@ -97,8 +105,10 @@ struct SettingsView: View {
                 Text("Token 独立保存到 macOS 钥匙串，用于提高 GitHub API 请求配额。")
                     .font(.caption).foregroundStyle(.secondary)
                 if let tokenMessage {
-                    Text(tokenMessage).font(.caption)
+                    Text(tokenMessage)
+                        .font(.caption)
                         .foregroundStyle(tokenMessageIsError ? Color.orange : Color.secondary)
+                        .textSelection(.enabled)
                 }
             }
         }
@@ -118,15 +128,20 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 if let errorMessage {
                     Text(errorMessage)
-                        .font(.callout)
+                        .font(.caption)
                         .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .themedWarningSurface(cornerRadius: 10, palette: palette)
                 }
                 HStack {
                     Button("打开数据目录") { model.revealData() }
                         .buttonStyle(.glass)
                         .buttonBorderShape(.capsule)
                     Spacer()
-                    GlassEffectContainer(spacing: 8) {
+                    GlassEffectContainer(spacing: 0) {
                         HStack(spacing: 8) {
                             Button("取消") { dismiss() }
                                 .buttonStyle(.glass)
@@ -150,7 +165,7 @@ struct SettingsView: View {
             .padding(.horizontal, 22)
             .padding(.vertical, 14)
         }
-        .frame(width: 570, height: 700)
+        .frame(width: 570, height: 620)
         .onChange(of: settings.appearance) { _, newValue in
             model.setAppearancePreview(newValue)
         }

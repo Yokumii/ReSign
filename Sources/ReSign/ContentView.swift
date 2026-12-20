@@ -274,8 +274,10 @@ struct ContentView: View {
                         HStack(spacing: 10) {
                             Text("LiveContainer 容器 · \(host.name)")
                                 .font(.headline)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                             Spacer(minLength: 8)
-                            GlassEffectContainer(spacing: 8) {
+                            GlassEffectContainer(spacing: 0) {
                                 HStack(spacing: 8) {
                                     Button("导出证书…") {
                                         model.exportCertificateHost = host
@@ -343,7 +345,7 @@ struct ContentView: View {
 
     private func selectBackupFolder(for guest: ContainerGuestApp) {
         let panel = NSOpenPanel()
-        panel.title = "选择「\(guest.name)」数据备份目录"
+        panel.title = "选择“\(guest.name)”数据备份目录"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
@@ -353,15 +355,15 @@ struct ContentView: View {
 
     private func selectRestoreFolder(for guest: ContainerGuestApp) {
         let panel = NSOpenPanel()
-        panel.title = "选择「\(guest.name)」的数据备份文件夹以恢复"
+        panel.title = "选择“\(guest.name)”的数据备份文件夹以恢复"
         panel.message = "恢复将覆盖设备上的当前数据，操作前请先在 iPhone 上关闭目标应用。"
         panel.prompt = "恢复"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         guard panel.runModal() == .OK, let source = panel.url else { return }
         let confirmation = NSAlert()
-        confirmation.messageText = "确认恢复「\(guest.name)」的数据容器？"
-        confirmation.informativeText = "将用「\(source.lastPathComponent)」中的文件写入覆盖设备上的当前数据容器（保留备份中未包含的系统保护条目）。请确认手机上的目标应用已完全关闭。"
+        confirmation.messageText = "确认恢复“\(guest.name)”的数据容器？"
+        confirmation.informativeText = "将用“\(source.lastPathComponent)”中的文件写入覆盖设备上的当前数据容器（保留备份中未包含的系统保护条目）。请确认手机上的目标应用已完全关闭。"
         confirmation.alertStyle = .warning
         confirmation.addButton(withTitle: "确认恢复")
         confirmation.addButton(withTitle: "取消")
@@ -503,6 +505,7 @@ private struct StatusBanner: View {
                 .foregroundStyle(tint)
             Text(text)
                 .font(.callout)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
@@ -626,7 +629,7 @@ private struct AppCard: View {
                     .controlSize(.small)
                     .disabled(model.isBusy || model.isLoggingIn)
                 Spacer(minLength: 8)
-                GlassEffectContainer(spacing: 8) {
+                GlassEffectContainer(spacing: 0) {
                     HStack(alignment: .center, spacing: 8) {
                         Button(app.updateSource == nil ? "填写更新来源…" : "更新来源…") {
                             model.updateSourceAppID = app.id
@@ -663,9 +666,9 @@ private struct AppCard: View {
                                 .frame(width: 24, height: 24)
                                 .contentShape(Circle())
                         }
-                        .menuStyle(.borderlessButton)
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
                         .menuIndicator(.hidden)
-                        .fixedSize()
                         .glassEffect(.regular.interactive(), in: Circle())
                         .disabled(model.isBusy || model.isLoggingIn)
                         .opacity(model.isBusy || model.isLoggingIn ? 0.45 : 1)
@@ -834,8 +837,8 @@ private struct ContainerGuestCard: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
+                GlassEffectContainer(spacing: 0) {
+                    HStack(alignment: .center, spacing: 8) {
                         Button(guest.updateSource == nil ? "填写更新来源…" : "更新来源…") {
                             model.updateSourceGuestID = guest.id
                         }
@@ -874,9 +877,9 @@ private struct ContainerGuestCard: View {
                                 .frame(width: 24, height: 24)
                                 .contentShape(Circle())
                         }
-                        .menuStyle(.borderlessButton)
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
                         .menuIndicator(.hidden)
-                        .fixedSize()
                         .glassEffect(.regular.interactive(), in: Circle())
                         .disabled(model.isBusy || model.isLoggingIn)
                         .opacity(model.isBusy || model.isLoggingIn ? 0.45 : 1)
@@ -922,16 +925,17 @@ private struct UninstallGuestSheet: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
                 Image(systemName: "trash")
-                    .font(.title3.weight(.semibold))
+                    .font(.title3.weight(.medium))
                     .foregroundStyle(.orange)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 40, height: 40)
                     .glassEffect(.regular.tint(Color.orange.opacity(palette.glassTintOpacity)), in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("从容器卸载「\(guest.name)」？")
+                    Text("从容器卸载“\(guest.name)”？")
                         .font(.title3.weight(.semibold))
                     Text(guest.folderName)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
             }
 
@@ -946,7 +950,7 @@ private struct UninstallGuestSheet: View {
 
             HStack {
                 Spacer()
-                GlassEffectContainer(spacing: 8) {
+                GlassEffectContainer(spacing: 0) {
                     HStack(spacing: 8) {
                         Button("取消", action: onCancel)
                             .buttonStyle(.glass)

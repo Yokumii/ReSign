@@ -48,11 +48,18 @@ struct NetworkConnectionView: View {
         .safeAreaBar(edge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
                 if let errorMessage {
-                    Text(errorMessage).font(.callout).foregroundStyle(.orange)
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .themedWarningSurface(cornerRadius: 10, palette: palette)
                 }
                 HStack {
                     Spacer()
-                    GlassEffectContainer(spacing: 8) {
+                    GlassEffectContainer(spacing: 0) {
                         HStack(spacing: 8) {
                             Button("取消") { dismiss() }
                                 .buttonStyle(.glass)
