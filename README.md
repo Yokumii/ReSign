@@ -54,7 +54,7 @@ ReSign 是一款使用 SwiftUI 编写的原生 macOS iOS 应用签名与自动�
 | **App Extension** | 支持单层 `NSExtension` 多组件独立签名、Widget 引用重写与版本同步 | 稳定支持 |
 | **App Groups 兼容** | 自动映射非本团队共享组，注入 `ReSignAppGroups.framework` 重定向容器与 `UserDefaults` | 稳定支持 |
 | **无线与 IP 直连** | 局域网自动发现（双通道优先 USB），组播受限网络支持 IPv4／IPv6 直连、身份校验与心跳会话 | 稳定支持 |
-| **LiveContainer 托管** | 宿主重签与权限放行、导出 JIT-less `.p12` 证书，客体应用覆盖安装、图标拉取、自动更新与数据备份／恢复 | `main` 分支已就绪 |
+| **LiveContainer 托管** | 宿主重签与权限放行、导出 JIT-less `.p12` 证书，客体应用覆盖安装、图标拉取、自动更新与数据备份／恢复 | 稳定支持 |
 
 ## 设计原则
 
@@ -234,7 +234,7 @@ swift test --filter ReSignTests
 
 ## 版本与发布
 
-当前版本为 1.1.4，版本号以 `Resources/Info.plist` 为唯一来源。版本说明见 [docs/releases/1.1.4.md](docs/releases/1.1.4.md)。推送 `v主版本.次版本.修订版本` 标签后，GitHub Actions 会运行测试、构建 arm64 应用、打包源码和依赖，并创建 Draft Release。签名、运行器和附件说明见 [docs/RELEASING.md](docs/RELEASING.md)。
+当前版本为 1.1.5，版本号以 `Resources/Info.plist` 为唯一来源。版本说明见 [docs/releases/1.1.5.md](docs/releases/1.1.5.md)。推送 `v主版本.次版本.修订版本` 标签后，GitHub Actions 会运行测试、构建 arm64 应用、打包源码和依赖，并创建 Draft Release。签名、运行器和附件说明见 [docs/RELEASING.md](docs/RELEASING.md)。
 
 ## 许可证
 
