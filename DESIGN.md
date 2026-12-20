@@ -89,9 +89,10 @@
 ### Sheets & Forms
 
 - 设置类/配置类 Sheet（`SettingsView`、`NetworkConnectionView`、`UpdateSourceView`）统一采用：
-  - `Form { ... }.formStyle(.grouped).scrollEdgeEffectStyle(.soft, for: .vertical)`
+  - `Form { ... }.formStyle(.grouped).scrollEdgeEffectStyle(.soft, for: .vertical)`（内容较长需要滚动的 Sheet，如 `SettingsView`，改用 `.scrollEdgeEffectStyle(.hard, for: .vertical)` 并在 `.safeAreaBar` 上附加 `.background(.bar)`，防止下层标题或文字透出到玻璃按钮后方）
   - `.safeAreaBar(edge: .top)` 承载标题栏（可配 `40×40` 圆形 `.glassEffect(.regular.tint(.accentColor.opacity(palette.glassTintOpacity)), in: Circle())` 图标）
   - `.safeAreaBar(edge: .bottom)` 承载错误提示与操作按钮栏
+  - 若 Sheet 首个表单项为 `TextField` 且不期望打开即输入（如 `SettingsView`、`UpdateSourceView`），打开时通过 `@FocusState` 与 `NSApp.keyWindow?.makeFirstResponder(nil)` 清除 AppKit 默认自动聚焦与全选高亮
 - 登录 Sheet（`LoginView`）采用紧凑 `VStack` 布局（`padding(26)`，`48×48` 圆形玻璃图标），并在登录进行中或待选团队时设置 `.interactiveDismissDisabled(...)`。
 
 ## 5. Layout, Window & Spacing Scale
