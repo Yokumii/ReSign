@@ -69,15 +69,15 @@
   - 常用圆角：应用卡片 `18`、活动日志卡片 `16`、登录页内嵌分组 `14`、当前团队提示 `12`。
 - **警告容器**：`.themedWarningSurface(cornerRadius: ..., palette: palette)`
   - 组合 `warningBackground()` + `0.5pt` `warningBorder()` 连续圆角。
-  - 常用圆角：登录页错误框 `12`、应用卡片错误框 `10`。
+  - 常用圆角：登录页错误框 `12`、应用卡片与配置 Sheet 错误框 `10`。
 
 ### Liquid Glass Buttons & Interactive Containers
 
 - **主操作按钮**：`.buttonStyle(.glassProminent)` + `.buttonBorderShape(.capsule)`（工具栏主按钮 `导入 IPA` 除外，工具栏直接使用 `.buttonStyle(.glassProminent)`）。
 - **次要操作按钮**：`.buttonStyle(.glass)` + `.buttonBorderShape(.capsule)`。
-- **相邻玻璃按钮分组**：两个及以上横向相邻的玻璃按钮必须包裹在 `GlassEffectContainer(spacing: 8)` 中。
+- **相邻玻璃按钮分组**：两个及以上横向相邻的玻璃按钮必须包裹在 `GlassEffectContainer(spacing: 0)` 中，避免 `CASDFLayer` 在按压缩放时触发相邻按钮的 SDF 边缘融合抖动。
 - **交互式卡片/入口按钮**：使用 `.buttonStyle(.plain)` + `.contentShape(RoundedRectangle(...))` + `.glassEffect(.regular.interactive(), in: RoundedRectangle(...))`（如侧边栏底部账号栏、登录页开发团队选择行）。
-- **圆形图标菜单按钮**：应用卡片“更多操作”使用 `24×24` 圆形 `.glassEffect(.regular.interactive(), in: Circle())` + `.menuStyle(.borderlessButton)` + `.menuIndicator(.hidden)` + `.accessibilityLabel(...)`。
+- **圆形图标菜单按钮**：应用卡片“更多操作”使用 `24×24` 圆形 `.glassEffect(.regular.interactive(), in: Circle())` + `.menuStyle(.button)` + `.buttonStyle(.plain)` + `.menuIndicator(.hidden)` + `.accessibilityLabel(...)`（避免 `.menuStyle(.borderlessButton)` 走 `SwiftUIPopupButton` 忽略 `24×24` 尺寸约束而缩成 `14×14`）。
 
 ### Status Indicators & Badges
 
@@ -105,7 +105,7 @@
 | `LoginView` | `width: 520`（高度自适应） |
 | `NetworkConnectionView` | `width: 500, height: 360` |
 | `UpdateSourceView` | `width: 570, height: 470` |
-| `SettingsView` | `width: 570, height: 700` |
+| `SettingsView` | `width: 570, height: 620` |
 
 ### 间距与圆角阶梯
 
@@ -134,7 +134,7 @@
 
 - 所有浅色/深色自定义透明度和边框一律从 `ThemePalette(colorScheme: colorScheme)` 读取，不直接在视图里写死 `Color.black.opacity(...)` 或 RGB 十六进制色值。
 - 新增 Sheet 时必须在挂载点传入 `.preferredColorScheme(model.effectiveAppearance.colorScheme)`，保证外观设置与实时预览一致生效。
-- 复用 `.themedCardSurface`、`.themedWarningSurface` 与 `GlassEffectContainer(spacing: 8)`。
+- 复用 `.themedCardSurface`、`.themedWarningSurface` 与 `GlassEffectContainer(spacing: 0)`。
 - 所有圆角统一使用 `RoundedRectangle(cornerRadius: ..., style: .continuous)`。
 - 面向用户的错误信息和可复制技术字段使用 `.textSelection(.enabled)`。
 
@@ -154,7 +154,7 @@
 | 展示表单/卡片内错误信息 | `.themedWarningSurface(cornerRadius: 12 或 10, palette: palette)` + `.foregroundStyle(.orange)` |
 | 详情页顶部全局状态提示 | `StatusBanner(text:symbol:tint:actionTitle:...)` |
 | 配置型弹窗（表单 + 底部保存/取消） | `Form { ... }.formStyle(.grouped)` + `.safeAreaBar(edge: .top)` + `.safeAreaBar(edge: .bottom)` |
-| 底部按钮组 | `GlassEffectContainer(spacing: 8)` + `.glass`（取消）+ `.glassProminent`（确认）+ `.buttonBorderShape(.capsule)` |
+| 底部按钮组 | `GlassEffectContainer(spacing: 0)` + `.glass`（取消）+ `.glassProminent`（确认）+ `.buttonBorderShape(.capsule)` |
 | 列表空态或启动错误 | `ContentUnavailableView` |
 
 ### 标准配置 Sheet 骨架
@@ -171,7 +171,7 @@ Form {
     // 标题栏（horizontal: 22, top: 18, bottom: 10）
 }
 .safeAreaBar(edge: .bottom) {
-    // 错误提示 + GlassEffectContainer(spacing: 8) 取消/确认胶囊按钮
+    // 错误提示 + GlassEffectContainer(spacing: 0) 取消/确认胶囊按钮
 }
 .frame(width: 570, height: 470)
 ```

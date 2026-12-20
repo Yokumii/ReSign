@@ -89,7 +89,7 @@ struct LoginView: View {
                     .disabled(model.isBusy)
                 }
                 Spacer()
-                GlassEffectContainer(spacing: 8) {
+                GlassEffectContainer(spacing: 0) {
                     HStack(spacing: 8) {
                         Button(model.isLoggingIn || !model.availableTeams.isEmpty ? "取消登录" : "关闭") {
                             model.cancelLogin()
@@ -177,7 +177,12 @@ struct LoginView: View {
     private func verification(_ request: TwoFactorRequest) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("双重认证").font(.headline)
-            if let error = request.error { Text(error).font(.caption).foregroundStyle(.orange) }
+            if let error = request.error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+            }
             switch request {
             case .selectDeliveryMethod(_, let phones):
                 Text("选择接收验证码的方式。").foregroundStyle(.secondary)

@@ -39,10 +39,10 @@ struct ExportCertificateView: View {
         .formStyle(.grouped)
         .scrollEdgeEffectStyle(.soft, for: .vertical)
         .safeAreaBar(edge: .top) {
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 Image(systemName: "key.horizontal")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(.tint)
                     .frame(width: 40, height: 40)
                     .glassEffect(
                         .regular.tint(Color.accentColor.opacity(palette.glassTintOpacity)),
@@ -51,7 +51,7 @@ struct ExportCertificateView: View {
                     Text("导出 JIT-less 签名证书")
                         .font(.title3.weight(.semibold))
                     Text("供 LiveContainer 在设备端签名客体应用使用。")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -74,7 +74,7 @@ struct ExportCertificateView: View {
                 }
                 HStack {
                     Spacer()
-                    GlassEffectContainer(spacing: 8) {
+                    GlassEffectContainer(spacing: 0) {
                         HStack(spacing: 8) {
                             Button("取消") { dismiss() }
                                 .buttonStyle(.glass)
@@ -97,6 +97,7 @@ struct ExportCertificateView: View {
             .padding(.vertical, 14)
         }
         .frame(width: 500, height: 390)
+        .interactiveDismissDisabled(isExporting)
     }
 
     private func performExport() async {
