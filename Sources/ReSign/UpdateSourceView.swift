@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct UpdateSourceTarget {
@@ -33,7 +34,13 @@ struct UpdateSourceView: View {
     @State private var address: String
     @State private var pattern: String
     @State private var enabled: Bool
+    private enum Field: Hashable {
+        case address
+        case pattern
+    }
+
     @State private var errorMessage: String?
+    @FocusState private var focusedField: Field?
 
     private var palette: ThemePalette { ThemePalette(colorScheme: colorScheme) }
 
@@ -73,7 +80,9 @@ struct UpdateSourceView: View {
                 }
                 TextField("GitHub 仓库或 AltStore JSON 软件源", text: $address,
                           prompt: Text(verbatim: "https://github.com/owner/repo"))
+                    .focused($focusedField, equals: .address)
                 TextField("IPA 附件匹配规则（可选）", text: $pattern, prompt: Text(verbatim: "例如 *_ios_*.ipa"))
+                    .focused($focusedField, equals: .pattern)
                 Text("GitHub 包含多个 IPA 时填写通配符规则（* 匹配任意字符）；JSON 软件源按原始 Bundle ID 匹配。地址留空可清除绑定。")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -142,5 +151,11 @@ struct UpdateSourceView: View {
             .padding(.vertical, 14)
         }
         .frame(width: 570, height: 470)
+        .onAppear {
+            DispatchQueue.main.async {
+                focusedField = nil
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+        }
     }
 }

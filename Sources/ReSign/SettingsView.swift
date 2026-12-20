@@ -1,5 +1,6 @@
-import SwiftUI
+import AppKit
 import ServiceManagement
+import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
@@ -11,7 +12,14 @@ struct SettingsView: View {
     @State private var githubToken = ""
     @State private var tokenMessage: String?
     @State private var tokenMessageIsError = false
+    private enum Field: Hashable {
+        case anisetteServer
+        case xcodeVersion
+        case githubToken
+    }
+
     @State private var errorMessage: String?
+    @FocusState private var focusedField: Field?
 
     private var palette: ThemePalette { ThemePalette(colorScheme: colorScheme) }
 
@@ -51,6 +59,7 @@ struct SettingsView: View {
                 }
                 if settings.anisetteSource == .remoteV3 {
                     TextField("服务根地址", text: $settings.anisetteServer, prompt: Text(verbatim: "https://…"))
+                        .focused($focusedField, equals: .anisetteServer)
                     Text("仅使用你指定的 v3 服务。改变认证方式后需要重新登录。")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
@@ -59,11 +68,13 @@ struct SettingsView: View {
                 }
                 DisclosureGroup("客户端兼容设置") {
                     TextField("Xcode 客户端版本", text: $settings.xcodeVersion)
+                        .focused($focusedField, equals: .xcodeVersion)
                 }
             }
             Section("GitHub 软件更新") {
                 SecureField("GitHub Token", text: $githubToken,
                             prompt: Text(model.hasGitHubToken ? "已保存，填写新 Token 可替换" : "填写 Personal Access Token"))
+                    .focused($focusedField, equals: .githubToken)
                 GlassEffectContainer(spacing: 0) {
                     HStack(spacing: 8) {
                         Button("保存 Token") {
@@ -113,7 +124,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .scrollEdgeEffectStyle(.soft, for: .vertical)
+        .scrollEdgeEffectStyle(.hard, for: .vertical)
         .safeAreaBar(edge: .top) {
             HStack {
                 Text("设置")
@@ -123,6 +134,7 @@ struct SettingsView: View {
             .padding(.horizontal, 22)
             .padding(.top, 18)
             .padding(.bottom, 10)
+            .background(.bar)
         }
         .safeAreaBar(edge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
@@ -164,8 +176,15 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 14)
+            .background(.bar)
         }
         .frame(width: 570, height: 620)
+        .onAppear {
+            DispatchQueue.main.async {
+                focusedField = nil
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+        }
         .onChange(of: settings.appearance) { _, newValue in
             model.setAppearancePreview(newValue)
         }
