@@ -1,5 +1,7 @@
 import Foundation
+import ImageIO
 import SideSign
+import UniformTypeIdentifiers
 import XCTest
 @testable import ReSign
 
@@ -295,6 +297,92 @@ final class LiveContainerTests: XCTestCase {
                 originalBundleID: "com.example.other", osVersion: "27.0"))
     }
 
+    func testInstallOrReplaceFailurePropagatesWithoutTouchingStagingCleanup() async throws {
+        let ipa = try makeSyntheticIPA(bundleID: "com.example.reader", name: "Reader", version: "2.2.0", build: "45")
+        let existingPlist: [String: Any] = [
+            "CFBundleIdentifier": "com.example.reader",
+            "LCDataUUID": "11111111-2222-3333-4444-555555555555",
+        ]
+        let transport = MockContainerTransport(
+            entries: [
+                "": [ContainerEntry(name: "Applications", isDirectory: true, size: 0)],
+                "Applications": [ContainerEntry(name: "Reader.app", isDirectory: true, size: 0)],
+            ],
+            plists: ["Applications/Reader.app/Info.plist": existingPlist],
+            replaceError: ReSignError("模拟传输中断"))
+        let service = LiveContainerService(transport: transport)
+        do {
+            _ = try await service.installOrReplace(
+                device: device, hostBundleID: "io.resign.host",
+                ipaURL: ipa, targetFolderName: "Reader.app", isUpgrade: true,
+                workRoot: root, expectedOriginalBundleID: "com.example.reader")
+            XCTFail("Expected replace error to propagate")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("模拟传输中断"))
+        }
+        let removed = await transport.removedPaths
+        XCTAssertTrue(removed.isEmpty)
+    }
+
+    func testFetchGuestIconSelectsLargestPrimaryCandidate() async throws {
+        let small = try makeSolidPNG(width: 60, height: 60)
+        let large = try makeSolidPNG(width: 180, height: 180)
+        let other = try makeSolidPNG(width: 240, height: 240)
+        let plist: [String: Any] = [
+            "CFBundleIcons": [
+                "CFBundlePrimaryIcon": ["CFBundleIconFiles": ["AppIcon"]]
+            ]
+        ]
+        let transport = MockContainerTransport(
+            entries: [
+                "Applications/Reader.app": [
+                    ContainerEntry(name: "Info.plist", isDirectory: false, size: 128),
+                    ContainerEntry(name: "AppIcon60x60@2x.png", isDirectory: false, size: UInt64(small.count)),
+                    ContainerEntry(name: "AppIcon60x60@3x.png", isDirectory: false, size: UInt64(large.count)),
+                    ContainerEntry(name: "Splash.png", isDirectory: false, size: UInt64(other.count)),
+                ]
+            ],
+            plists: ["Applications/Reader.app/Info.plist": plist],
+            rawFiles: [
+                "Applications/Reader.app/AppIcon60x60@2x.png": small,
+                "Applications/Reader.app/AppIcon60x60@3x.png": large,
+                "Applications/Reader.app/Splash.png": other,
+            ])
+        let service = LiveContainerService(transport: transport)
+        let icon = try await service.fetchGuestIcon(
+            device: device, hostBundleID: "io.resign.host", folderName: "Reader.app", workRoot: root)
+        let iconData = try XCTUnwrap(icon)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(iconData as CFData, nil))
+        let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, 180)
+        XCTAssertEqual(props[kCGImagePropertyPixelHeight] as? Int, 180)
+    }
+
+    func testRestoreDataPushesInPlaceAndRejectsEmptyDirectory() async throws {
+        let transport = MockContainerTransport(entries: [:])
+        let service = LiveContainerService(transport: transport)
+
+        let emptyDir = root.appendingPathComponent("empty-backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        do {
+            try await service.restoreData(
+                device: device, hostBundleID: "io.resign.host",
+                dataUUID: "UUID-RESTORE", from: emptyDir)
+            XCTFail("Expected empty backup folder to be rejected")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("为空"))
+        }
+
+        let validDir = root.appendingPathComponent("valid-backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: validDir, withIntermediateDirectories: true)
+        try Data("saved".utf8).write(to: validDir.appendingPathComponent("prefs.plist"))
+        try await service.restoreData(
+            device: device, hostBundleID: "io.resign.host",
+            dataUUID: "UUID-RESTORE", from: validDir)
+        let pushed = await transport.pushedTargets
+        XCTAssertEqual(pushed, ["Data/Application/UUID-RESTORE"])
+    }
+
     func testContainerGuestUpdateSourceRoundTrips() throws {
         let source = try IPAUpdateService.source(from: "https://github.com/example/reader", assetPattern: "*ios*.ipa")
         let guest = ContainerGuestApp(
@@ -340,6 +428,22 @@ final class LiveContainerTests: XCTestCase {
         return ipa
     }
 
+    private func makeSolidPNG(width: Int, height: Int) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4, space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1.0)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try XCTUnwrap(context.makeImage())
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
     private func makeMinimalMachO() -> Data {
         // 64-bit little-endian Mach-O header with zero load commands and no encryption command.
         var data = Data(count: 32)
@@ -359,13 +463,23 @@ final class LiveContainerTests: XCTestCase {
 private actor MockContainerTransport: ContainerTransport {
     let entries: [String: [ContainerEntry]]
     let plists: [String: [String: Any]]
+    let rawFiles: [String: Data]
+    let replaceError: Error?
     private(set) var replacedTargets: [String] = []
+    private(set) var pushedTargets: [String] = []
     private(set) var removedPaths: [String] = []
     private(set) var pulledPaths: [String] = []
 
-    init(entries: [String: [ContainerEntry]], plists: [String: [String: Any]] = [:]) {
+    init(
+        entries: [String: [ContainerEntry]],
+        plists: [String: [String: Any]] = [:],
+        rawFiles: [String: Data] = [:],
+        replaceError: Error? = nil
+    ) {
         self.entries = entries
         self.plists = plists
+        self.rawFiles = rawFiles
+        self.replaceError = replaceError
     }
 
     func list(device: ConnectedDevice, hostBundleID: String, relativePath: String) async throws -> [ContainerEntry] {
@@ -373,6 +487,10 @@ private actor MockContainerTransport: ContainerTransport {
     }
 
     func readFile(device: ConnectedDevice, hostBundleID: String, relativePath: String, to localURL: URL) async throws {
+        if let raw = rawFiles[relativePath] {
+            try raw.write(to: localURL, options: .atomic)
+            return
+        }
         guard let plist = plists[relativePath] else {
             throw ReSignError("Mock missing file: \(relativePath)")
         }
@@ -385,12 +503,15 @@ private actor MockContainerTransport: ContainerTransport {
         return 0
     }
 
-    func pushDirectory(device: ConnectedDevice, hostBundleID: String, from localURL: URL, to relativePath: String) async throws {}
+    func pushDirectory(device: ConnectedDevice, hostBundleID: String, from localURL: URL, to relativePath: String) async throws {
+        pushedTargets.append(relativePath)
+    }
 
     func replaceDirectory(
         device: ConnectedDevice, hostBundleID: String,
         from localURL: URL, stagingPath: String, targetPath: String, backupPath: String
     ) async throws {
+        if let replaceError { throw replaceError }
         replacedTargets.append(targetPath)
     }
 

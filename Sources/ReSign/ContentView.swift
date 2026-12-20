@@ -326,6 +326,7 @@ struct ContentView: View {
                                         guest: guest,
                                         model: model,
                                         onBackup: { selectBackupFolder(for: guest) },
+                                        onRestoreData: { selectRestoreFolder(for: guest) },
                                         onUninstall: {
                                             deleteGuestDataOnUninstall = false
                                             guestPendingUninstall = guest
@@ -348,6 +349,24 @@ struct ContentView: View {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         Task { await model.backupContainerGuestData(guestID: guest.id, to: destination) }
+    }
+
+    private func selectRestoreFolder(for guest: ContainerGuestApp) {
+        let panel = NSOpenPanel()
+        panel.title = "选择「\(guest.name)」的数据备份文件夹以恢复"
+        panel.message = "恢复将覆盖设备上的当前数据，操作前请先在 iPhone 上关闭目标应用。"
+        panel.prompt = "恢复"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        guard panel.runModal() == .OK, let source = panel.url else { return }
+        let confirmation = NSAlert()
+        confirmation.messageText = "确认恢复「\(guest.name)」的数据容器？"
+        confirmation.informativeText = "将用「\(source.lastPathComponent)」中的文件写入覆盖设备上的当前数据容器（保留备份中未包含的系统保护条目）。请确认手机上的目标应用已完全关闭。"
+        confirmation.alertStyle = .warning
+        confirmation.addButton(withTitle: "确认恢复")
+        confirmation.addButton(withTitle: "取消")
+        guard confirmation.runModal() == .alertFirstButtonReturn else { return }
+        Task { await model.restoreContainerGuestData(guestID: guest.id, from: source) }
     }
 
     private var activityList: some View {
@@ -717,6 +736,7 @@ private struct ContainerGuestCard: View {
     let guest: ContainerGuestApp
     @ObservedObject var model: AppModel
     let onBackup: () -> Void
+    let onRestoreData: () -> Void
     let onUninstall: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
@@ -836,6 +856,8 @@ private struct ContainerGuestCard: View {
                             }
                             .disabled(guest.updateSource == nil || (guest.pendingPush && guest.previousIPAFilename != nil) || model.isScanning)
                             Button("备份数据容器…", action: onBackup)
+                                .disabled(guest.dataUUID == nil || model.isScanning)
+                            Button("恢复数据容器…", action: onRestoreData)
                                 .disabled(guest.dataUUID == nil || model.isScanning)
                             if guest.previousIPAFilename != nil {
                                 Button("回滚上一份 IPA 并暂停更新") {
