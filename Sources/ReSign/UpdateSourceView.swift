@@ -1,8 +1,33 @@
 import SwiftUI
 
+struct UpdateSourceTarget {
+    let name: String
+    let updateSource: AppUpdateSource?
+    let updateCandidates: [AppUpdateSource]?
+    let automaticUpdates: Bool?
+    let isContainerGuest: Bool
+
+    init(app: ManagedApp) {
+        name = app.name
+        updateSource = app.updateSource
+        updateCandidates = app.updateCandidates
+        automaticUpdates = app.automaticUpdates
+        isContainerGuest = false
+    }
+
+    init(guest: ContainerGuestApp) {
+        name = guest.name
+        updateSource = guest.updateSource
+        updateCandidates = guest.updateCandidates
+        automaticUpdates = guest.automaticUpdates
+        isContainerGuest = true
+    }
+}
+
 struct UpdateSourceView: View {
     @ObservedObject var model: AppModel
-    let app: ManagedApp
+    let target: UpdateSourceTarget
+    let onSave: (String, String, Bool) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var address: String
@@ -13,21 +38,33 @@ struct UpdateSourceView: View {
     private var palette: ThemePalette { ThemePalette(colorScheme: colorScheme) }
 
     init(model: AppModel, app: ManagedApp) {
+        let value = UpdateSourceTarget(app: app)
         self.model = model
-        self.app = app
-        _address = State(initialValue: app.updateSource?.url ?? "")
-        _pattern = State(initialValue: app.updateSource?.assetPattern ?? "")
-        _enabled = State(initialValue: app.automaticUpdates != false)
+        target = value
+        onSave = { try model.saveUpdateSource($0, pattern: $1, enabled: $2, appID: app.id) }
+        _address = State(initialValue: value.updateSource?.url ?? "")
+        _pattern = State(initialValue: value.updateSource?.assetPattern ?? "")
+        _enabled = State(initialValue: value.automaticUpdates != false)
+    }
+
+    init(model: AppModel, guest: ContainerGuestApp) {
+        let value = UpdateSourceTarget(guest: guest)
+        self.model = model
+        target = value
+        onSave = { try model.saveGuestUpdateSource($0, pattern: $1, enabled: $2, guestID: guest.id) }
+        _address = State(initialValue: value.updateSource?.url ?? "")
+        _pattern = State(initialValue: value.updateSource?.assetPattern ?? "")
+        _enabled = State(initialValue: value.automaticUpdates != false)
     }
 
     var body: some View {
         Form {
             Section("来源地址") {
-                if app.updateSource == nil {
+                if target.updateSource == nil {
                     Text("未能自动确定更新来源，请选择候选或手动填写。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                if let candidates = app.updateCandidates, !candidates.isEmpty {
+                if let candidates = target.updateCandidates, !candidates.isEmpty {
                     Menu("从 IPA 中发现的候选选择…") {
                         ForEach(candidates, id: \.self) { candidate in
                             Button(candidate.title) { address = candidate.url; pattern = candidate.assetPattern ?? "" }
@@ -42,7 +79,9 @@ struct UpdateSourceView: View {
             }
             Section("自动更新") {
                 Toggle("自动下载并更新 IPA", isOn: $enabled)
-                Text("每小时检查更新，下载新版后在设备就绪时重签并覆盖安装。")
+                Text(target.isContainerGuest
+                     ? "每小时检查更新，下载新版后在设备就绪时自动覆盖 LiveContainer 容器内的应用并保留数据。"
+                     : "每小时检查更新，下载新版后在设备就绪时重签并覆盖安装。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -57,7 +96,7 @@ struct UpdateSourceView: View {
                     .glassEffect(.regular.tint(.accentColor.opacity(palette.glassTintOpacity)), in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text("软件更新来源").font(.title3.weight(.semibold))
-                    Text(app.name).font(.callout).foregroundStyle(.secondary)
+                    Text(target.name).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
@@ -80,7 +119,7 @@ struct UpdateSourceView: View {
                                 .keyboardShortcut(.cancelAction)
                             Button("保存") {
                                 do {
-                                    try model.saveUpdateSource(address, pattern: pattern, enabled: enabled, appID: app.id)
+                                    try onSave(address, pattern, enabled)
                                     dismiss()
                                 } catch { errorMessage = error.localizedDescription }
                             }

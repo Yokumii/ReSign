@@ -265,6 +265,60 @@ final class LiveContainerTests: XCTestCase {
         }
     }
 
+    func testGuestUpdateVersionComparisonAndInspection() throws {
+        XCTAssertTrue(IPAUpdateService.isNewer(version: "2.1.0", build: "1", thanVersion: "2.0.9", buildVersion: "99"))
+        XCTAssertTrue(IPAUpdateService.isNewer(version: "2.1.0", build: "10", thanVersion: "2.1.0", buildVersion: "9"))
+        XCTAssertFalse(IPAUpdateService.isNewer(version: "2.1.0", build: "9", thanVersion: "2.1.0", buildVersion: "9"))
+        XCTAssertFalse(IPAUpdateService.isNewer(version: "2.0.0", build: "99", thanVersion: "2.1.0", buildVersion: "1"))
+
+        let ipa = try makeSyntheticIPA(bundleID: "com.example.reader", name: "Reader", version: "2.2.0", build: "45")
+        let release = IPARelease(
+            identifier: "v2.2.0",
+            downloadURL: URL(string: "https://example.com/reader.ipa")!,
+            version: "2.2.0",
+            build: "45",
+            sha256: nil,
+            size: nil,
+            minimumOS: "15.0",
+            maximumOS: nil)
+        let okWork = root.appendingPathComponent("upd-ok", isDirectory: true)
+        let info = try IPAUpdateService.inspectUpdate(
+            ipa, into: okWork, release: release,
+            originalBundleID: "com.example.reader", osVersion: "27.0")
+        XCTAssertEqual(info.bundleID, "com.example.reader")
+        XCTAssertEqual(info.version, "2.2.0")
+
+        let badWork = root.appendingPathComponent("upd-bad", isDirectory: true)
+        XCTAssertThrowsError(
+            try IPAUpdateService.inspectUpdate(
+                ipa, into: badWork, release: release,
+                originalBundleID: "com.example.other", osVersion: "27.0"))
+    }
+
+    func testContainerGuestUpdateSourceRoundTrips() throws {
+        let source = try IPAUpdateService.source(from: "https://github.com/example/reader", assetPattern: "*ios*.ipa")
+        let guest = ContainerGuestApp(
+            deviceID: device.udid,
+            hostAppID: UUID(),
+            folderName: "Reader.app",
+            name: "Reader",
+            version: "1.0.0",
+            buildVersion: "1",
+            originalBundleID: "com.example.reader",
+            pendingPush: true,
+            updateSource: source,
+            updateCandidates: [source],
+            automaticUpdates: true,
+            lastResolvedRelease: "v1.0.0")
+        let data = try JSONEncoder().encode(guest)
+        let decoded = try JSONDecoder().decode(ContainerGuestApp.self, from: data)
+        XCTAssertEqual(decoded.updateSource, source)
+        XCTAssertEqual(decoded.updateCandidates, [source])
+        XCTAssertEqual(decoded.automaticUpdates, true)
+        XCTAssertTrue(decoded.pendingPush)
+        XCTAssertEqual(decoded.lastResolvedRelease, "v1.0.0")
+    }
+
     private func makeSyntheticIPA(bundleID: String, name: String, version: String, build: String) throws -> URL {
         let buildRoot = root.appendingPathComponent("ipa-src-\(UUID().uuidString)", isDirectory: true)
         let appURL = buildRoot.appendingPathComponent("Payload/\(name).app", isDirectory: true)

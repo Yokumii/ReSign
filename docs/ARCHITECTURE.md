@@ -55,7 +55,7 @@ flowchart TD
 | `LoginView.swift` | Apple 账号登录、Anisette 配置、双重认证交互（设备/短信/语音）与开发团队选择 |
 | `SettingsView.swift` | 外观实时预览、续签提前量（12～72h）、登录项（`SMAppService`）、Anisette 配置与 GitHub Token 管理 |
 | `NetworkConnectionView.swift` | 局域网 IP 直连地址配置弹窗 |
-| `UpdateSourceView.swift` | 软件更新来源候选选择、手动配置与自动更新开关弹窗 |
+| `UpdateSourceView.swift` | 托管应用与容器客体共用的软件更新来源候选选择、手动配置与自动更新开关弹窗 |
 | `ExportCertificateView.swift` | 导出受密码保护的 JIT-less `.p12` 签名证书弹窗 |
 | `LiveContainerService.swift` | LiveContainer 容器结构探测、客体 `Info.plist` 元数据解析、`LCDataUUID` 保留、原子覆盖替换与数据容器备份/卸载 |
 | `SigningService.swift` | `actor`：Apple 开发者门户会话、证书复用/申请、设备注册、App ID / App Groups 分配、描述文件更新与 `AppBundleSigner` 重签 |
