@@ -795,7 +795,9 @@ int rs_container_replace_dir(const char *udid, const char *address, const char *
         afc_error_t code = afc_rename_path(afc, remote_target, remote_backup);
         if (code != AFC_E_SUCCESS) {
             afc_remove_path_and_contents(afc, remote_staging);
-            fail(error, "无法备份容器内原有应用目录，已取消覆盖", code);
+            if (error && !*error) {
+                asprintf(error, "无法备份容器内原有目录「%s」（%d），已取消覆盖", remote_target, code);
+            }
             goto cleanup;
         }
         moved_to_backup = 1;
@@ -807,7 +809,9 @@ int rs_container_replace_dir(const char *udid, const char *address, const char *
             afc_rename_path(afc, remote_backup, remote_target);
         }
         afc_remove_path_and_contents(afc, remote_staging);
-        fail(error, "切换容器内应用目录失败，已尽量恢复原版本", swap_code);
+        if (error && !*error) {
+            asprintf(error, "切换容器内目录「%s」失败（%d），已尽量恢复原版本", remote_target, swap_code);
+        }
         goto cleanup;
     }
 

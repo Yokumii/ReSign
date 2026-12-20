@@ -209,6 +209,44 @@ struct LiveContainerService: Sendable {
         }
     }
 
+    func fetchGuestIcon(
+        device: ConnectedDevice, hostBundleID: String, folderName: String, workRoot: URL
+    ) async throws -> Data? {
+        try Self.validateFolderName(folderName)
+        let appPath = "\(LiveContainerLayout.applications)/\(folderName)"
+        let entries = try await transport.list(
+            device: device, hostBundleID: hostBundleID, relativePath: appPath)
+        let workspace = workRoot.appendingPathComponent("lc-icon-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: workspace, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let localPlist = workspace.appendingPathComponent("Info.plist")
+        try await transport.readFile(
+            device: device, hostBundleID: hostBundleID,
+            relativePath: "\(appPath)/Info.plist", to: localPlist)
+        let plist = try Self.readPlistFile(localPlist)
+        let fileNames = entries.filter { !$0.isDirectory && $0.size > 0 && $0.size <= 16 * 1024 * 1024 }.map(\.name)
+        let candidates = IPAIconService.candidateFilenames(in: fileNames, plist: plist)
+        var best: (data: Data, pixels: Int)?
+        for name in candidates {
+            let localImage = workspace.appendingPathComponent("\(UUID().uuidString).png")
+            do {
+                try await transport.readFile(
+                    device: device, hostBundleID: hostBundleID,
+                    relativePath: "\(appPath)/\(name)", to: localImage)
+                let data = try Data(contentsOf: localImage)
+                if let candidate = try IPAIconService.thumbnail(from: data), candidate.pixels > (best?.pixels ?? 0) {
+                    best = candidate
+                }
+            } catch {
+                // Continue trying remaining icon candidates if one file is unreadable or corrupt.
+            }
+            try? FileManager.default.removeItem(at: localImage)
+        }
+        return best?.data
+    }
+
     func backupData(
         device: ConnectedDevice, hostBundleID: String,
         dataUUID: String, to localDirectory: URL
@@ -218,6 +256,29 @@ struct LiveContainerService: Sendable {
             device: device, hostBundleID: hostBundleID,
             relativePath: "\(LiveContainerLayout.dataApplications)/\(dataUUID)",
             to: localDirectory)
+    }
+
+    func restoreData(
+        device: ConnectedDevice, hostBundleID: String,
+        dataUUID: String, from localDirectory: URL
+    ) async throws {
+        try Self.validateSegment(dataUUID, label: "数据容器 ID")
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: localDirectory.path, isDirectory: &isDir), isDir.boolValue else {
+            throw ReSignError("所选备份路径不存在或不是文件夹。")
+        }
+        let contents = try fm.contentsOfDirectory(atPath: localDirectory.path)
+        guard !contents.isEmpty else {
+            throw ReSignError("所选备份文件夹为空，已取消恢复以避免清空设备数据。")
+        }
+        // Write backup files in place: iOS afcd rejects renaming Data/Application/<UUID> (AFC_E_INVALID_ARG),
+        // and in-place restore also preserves system-protected entries that backup skipped.
+        let targetPath = "\(LiveContainerLayout.dataApplications)/\(dataUUID)"
+        try await transport.pushDirectory(
+            device: device, hostBundleID: hostBundleID,
+            from: localDirectory,
+            to: targetPath)
     }
 
     static func prepareGuestBundle(

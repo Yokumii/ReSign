@@ -57,7 +57,7 @@ flowchart TD
 | `NetworkConnectionView.swift` | 局域网 IP 直连地址配置弹窗 |
 | `UpdateSourceView.swift` | 托管应用与容器客体共用的软件更新来源候选选择、手动配置与自动更新开关弹窗 |
 | `ExportCertificateView.swift` | 导出受密码保护的 JIT-less `.p12` 签名证书弹窗 |
-| `LiveContainerService.swift` | LiveContainer 容器结构探测、客体 `Info.plist` 元数据解析、`LCDataUUID` 保留、原子覆盖替换与数据容器备份/卸载 |
+| `LiveContainerService.swift` | LiveContainer 容器结构探测、客体 `Info.plist` / `LCAppInfo.plist` 元数据解析与图标拉取、`LCDataUUID` 保留、原子覆盖替换与数据容器备份/恢复/卸载 |
 | `SigningService.swift` | `actor`：Apple 开发者门户会话、证书复用/申请、设备注册、App ID / App Groups 分配、描述文件更新与 `AppBundleSigner` 重签 |
 | `AnisetteService.swift` | `actor`：本机（macOS < 27）与远程 Anisette v3 路由、客户端标签兼容（`<Mac OS X;`）与 `AppSettings.authenticationContext` |
 | `RemoteAnisetteClient.swift` | Anisette v3 WebSocket 注册（`v3/provisioning_session`）与 OTP 获取（`v3/get_headers`），强制校验 Apple 域名与 `X-Apple-I-MD-RINFO` 路由 |

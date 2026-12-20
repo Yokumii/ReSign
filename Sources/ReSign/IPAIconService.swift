@@ -33,17 +33,9 @@ enum IPAIconService {
                 && !$0.filename.dropFirst(prefix.count).contains("/")
                 && $0.filename.lowercased().hasSuffix(".png")
         }
-        let names = iconNames(in: plist)
-        var candidates = files.filter { entry in
-            names.contains { matches(filename: String(entry.filename.dropFirst(prefix.count)), iconName: $0) }
-        }
-        if candidates.isEmpty {
-            candidates = files.filter {
-                let name = String($0.filename.dropFirst(prefix.count))
-                return matches(filename: name, iconName: "AppIcon") || matches(filename: name, iconName: "Icon")
-            }
-        }
-        let paths = Set(candidates.map(\.filename))
+        let relativeNames = files.map { String($0.filename.dropFirst(prefix.count)) }
+        let selected = Set(candidateFilenames(in: relativeNames, plist: plist))
+        let paths = Set(files.filter { selected.contains(String($0.filename.dropFirst(prefix.count))) }.map(\.filename))
         guard !paths.isEmpty else { return nil }
 
         var best: (data: Data, pixels: Int)?
@@ -54,29 +46,46 @@ enum IPAIconService {
             guard entry.uncompressedSize <= 16 * 1024 * 1024,
                   entry.compressedSize <= 16 * 1024 * 1024 else { continue }
             let data = try reader.readCurrentFile()
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
-                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                  (1...4096).contains(width), (1...4096).contains(height) else { continue }
-            let pixels = width * height
-            guard pixels > (best?.pixels ?? 0) else { continue }
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 256,
-                kCGImageSourceCreateThumbnailWithTransform: true
-            ]
-            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { continue }
-            let output = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else {
-                throw ReSignError("无法创建应用图标缓存。")
-            }
-            CGImageDestinationAddImage(destination, image, nil)
-            guard CGImageDestinationFinalize(destination) else { throw ReSignError("无法编码应用图标。") }
-            best = (output as Data, pixels)
+            guard let candidate = try thumbnail(from: data), candidate.pixels > (best?.pixels ?? 0) else { continue }
+            best = candidate
         } while reader.goToNextFile()
         guard let best else { throw ReSignError("应用图标文件无法解码。") }
         return best.data
+    }
+
+    static func candidateFilenames(in filenames: [String], plist: [String: Any]) -> [String] {
+        let pngs = filenames.filter { !$0.contains("/") && $0.lowercased().hasSuffix(".png") }
+        let names = iconNames(in: plist)
+        var candidates = pngs.filter { filename in
+            names.contains { matches(filename: filename, iconName: $0) }
+        }
+        if candidates.isEmpty {
+            candidates = pngs.filter { filename in
+                matches(filename: filename, iconName: "AppIcon") || matches(filename: filename, iconName: "Icon")
+            }
+        }
+        return candidates
+    }
+
+    static func thumbnail(from data: Data) throws -> (data: Data, pixels: Int)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...4096).contains(width), (1...4096).contains(height) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 256,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else {
+            throw ReSignError("无法创建应用图标缓存。")
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw ReSignError("无法编码应用图标。") }
+        return (output as Data, width * height)
     }
 
     private static func iconNames(in plist: [String: Any]) -> [String] {

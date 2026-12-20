@@ -704,6 +704,23 @@ final class AppModel: ObservableObject {
                         && guest.ipaFilename == nil && guest.updateSource == nil
                 }
                 try commit(updated)
+                for guest in library.containerGuests where guest.hostAppID == host.id
+                    && containerGuestIcons[guest.id] == nil
+                {
+                    let cache = store.guestIconURL(for: guest)
+                    if let cached = try? Data(contentsOf: cache), let image = NSImage(data: cached) {
+                        containerGuestIcons[guest.id] = image
+                        continue
+                    }
+                    if let iconData = try? await liveContainer.fetchGuestIcon(
+                        device: device, hostBundleID: host.bundleID,
+                        folderName: guest.folderName, workRoot: store.workDirectory),
+                        let image = NSImage(data: iconData)
+                    {
+                        containerGuestIcons[guest.id] = image
+                        try? iconData.write(to: cache, options: .atomic)
+                    }
+                }
                 record("已刷新 \(host.name) 容器：共识别 \(snapshots.count) 个客体应用。")
             }
         } catch {
@@ -981,6 +998,35 @@ final class AppModel: ObservableObject {
         } catch {
             let message = userMessage(error)
             record("备份「\(guest.name)」数据失败：\(message)")
+            notice = message
+        }
+    }
+
+    func restoreContainerGuestData(guestID: UUID, from source: URL) async {
+        guard !isBusy, !isScanning, !isLoggingIn, startupError == nil,
+            let guest = library.containerGuests.first(where: { $0.id == guestID }),
+            let host = library.apps.first(where: { $0.id == guest.hostAppID }),
+            let dataUUID = guest.dataUUID, !dataUUID.isEmpty
+        else {
+            notice = "未找到该客体应用的数据容器 ID，无法恢复。"
+            return
+        }
+        guard let device = connected.first(where: { $0.udid == host.deviceID && $0.trusted }) else {
+            notice = "请先连接并信任目标设备。"
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+        let access = source.startAccessingSecurityScopedResource()
+        defer { if access { source.stopAccessingSecurityScopedResource() } }
+        do {
+            try await liveContainer.restoreData(
+                device: device, hostBundleID: host.bundleID,
+                dataUUID: dataUUID, from: source)
+            record("已恢复「\(guest.name)」的数据容器（来自 \(source.lastPathComponent)）。请在 iPhone 上重新打开 LiveContainer 与目标应用。")
+        } catch {
+            let message = userMessage(error)
+            record("恢复「\(guest.name)」数据失败：\(message)")
             notice = message
         }
     }
