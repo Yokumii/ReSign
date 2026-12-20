@@ -5,8 +5,9 @@ Version: 1.4.0
 Commit: 149f7623c672c1fa73122c7119a12bfc0012f2ac
 License: LGPL-2.1-or-later; original source notices and COPYING files retained.
 
-Only the device, lockdown, AFC, installation proxy, property-list transport and
-shared support sources are built. Only the public headers used by these modules are retained.
+Only the device, lockdown, AFC, house arrest, installation proxy, property-list
+transport and shared support sources are built. Only the public headers used by
+these modules are retained.
 Apple TV wireless pairing is disabled; iPhone/iPad pairing is performed over USB.
 
 Local changes:

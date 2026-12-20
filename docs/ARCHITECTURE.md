@@ -49,13 +49,15 @@ flowchart TD
 | --- | --- |
 | `ReSignApp.swift` | `@main` 应用入口、主窗口、`MenuBarExtra`、系统唤醒监听与 `⌘,` 设置菜单 |
 | `AppModel.swift` | `@MainActor` 单一状态源，协调设备定时扫描（10s）、更新定时检查（60s 轮询 / 单应用 1h 间隔）、IPA 导入、串行签名安装与回滚 |
-| `Models.swift` | 核心数据模型：`ReSignError`、`ConnectedDevice`、`RememberedDevice`、`ManagedApp`（含 `isDue` 调度与退避判断）、`AppUpdateSource`、`AppSettings`、`Library`、`JobStage`、`Activity` |
+| `Models.swift` | 核心数据模型：`ReSignError`、`ConnectedDevice`、`RememberedDevice`、`ManagedApp`（含 `isDue` 调度与退避判断）、`ContainerGuestApp`、`AppUpdateSource`、`AppSettings`、`Library`、`JobStage`、`Activity` |
 | `AppTheme.swift` | 外观映射（`AppAppearance`）与浅/深色令牌（`ThemePalette`、`themedCardSurface`、`themedWarningSurface`） |
 | `ContentView.swift` | 主界面（`NavigationSplitView`、设备侧边栏、账号入口、状态横幅、应用卡片与最近活动） |
 | `LoginView.swift` | Apple 账号登录、Anisette 配置、双重认证交互（设备/短信/语音）与开发团队选择 |
 | `SettingsView.swift` | 外观实时预览、续签提前量（12～72h）、登录项（`SMAppService`）、Anisette 配置与 GitHub Token 管理 |
 | `NetworkConnectionView.swift` | 局域网 IP 直连地址配置弹窗 |
 | `UpdateSourceView.swift` | 软件更新来源候选选择、手动配置与自动更新开关弹窗 |
+| `ExportCertificateView.swift` | 导出受密码保护的 JIT-less `.p12` 签名证书弹窗 |
+| `LiveContainerService.swift` | LiveContainer 容器结构探测、客体 `Info.plist` 元数据解析、`LCDataUUID` 保留、原子覆盖替换与数据容器备份/卸载 |
 | `SigningService.swift` | `actor`：Apple 开发者门户会话、证书复用/申请、设备注册、App ID / App Groups 分配、描述文件更新与 `AppBundleSigner` 重签 |
 | `AnisetteService.swift` | `actor`：本机（macOS < 27）与远程 Anisette v3 路由、客户端标签兼容（`<Mac OS X;`）与 `AppSettings.authenticationContext` |
 | `RemoteAnisetteClient.swift` | Anisette v3 WebSocket 注册（`v3/provisioning_session`）与 OTP 获取（`v3/get_headers`），强制校验 Apple 域名与 `X-Apple-I-MD-RINFO` 路由 |
@@ -64,7 +66,7 @@ flowchart TD
 | `AppGroupCompatibility.swift` | 计算团队专属共享组映射 `group.io.resign.<teamID>.<sha256前32位>`、嵌入 `ReSignAppGroups.framework`、写入 `Info.plist` 映射表 |
 | `MachOLibraryInjector.swift` | 原地向 arm64/arm64e 单架构或 FAT Mach-O 头部空闲填充区插入 `LC_LOAD_DYLIB` 命令（不破坏段偏移与 fixups） |
 | `IPAUpdateService.swift` | IPA 内嵌配置/二进制更新源发现、GitHub Releases（含 Token 与重定向剥离）与 AltStore JSON 解析、文件大小/SHA-256/Bundle ID/最低系统版本/防降级校验 |
-| `DeviceService.swift` | 封装 `NativeBridge` 的设备枚举、单播 IPv4/IPv6 校验与 AFC/Installation Proxy 安装 |
+| `DeviceService.swift` | 封装 `NativeBridge` 的设备枚举、单播 IPv4/IPv6 校验、AFC/Installation Proxy 安装与 `house_arrest` 容器传输接口 |
 | `LibraryStore.swift` | 管理 `~/Library/Application Support/io.resign.mac/`（`0o700` 权限）、`library.json` 原子读写与缓存文件名路径逃逸防护 |
 | `KeychainVault.swift` | 封装 `Security.framework` 通用密码项（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`） |
 
@@ -72,8 +74,8 @@ flowchart TD
 
 | 文件 | 职责 |
 | --- | --- |
-| `include/NativeBridge.h` | Swift 互操作头文件，声明 `rs_devices_json`、`rs_network_device_json`、`rs_local_anisette_json`、`rs_install`、`rs_free` |
-| `Devices.c` | 基于 `Vendor/MobileDevice`（`ReSignMobileDevice`）的设备发现、USB 优先去重、IP 直连身份/TLS 证书校验与 AFC + Installation Proxy 安装 |
+| `include/NativeBridge.h` | Swift 互操作头文件，声明 `rs_devices_json`、`rs_network_device_json`、`rs_local_anisette_json`、`rs_install`、`rs_container_*`、`rs_free` |
+| `Devices.c` | 基于 `Vendor/MobileDevice`（`ReSignMobileDevice`）的设备发现、USB 优先去重、IP 直连身份/TLS 证书校验、AFC + Installation Proxy 安装与 `house_arrest`（`VendDocuments`）容器读写 |
 | `NetworkHeartbeat.c` / `.h` | IP 直连期间维持 iOS `com.apple.mobile.heartbeat` 无线心跳会话，防止长时间传输中断 |
 | `Anisette.m` | 旧式本机 macOS AOSKit 认证桥接（macOS 27 上不可用，仅保留兼容分支） |
 | `Resources/AppGroupRuntime/ReSignAppGroups.m` | 独立编译的 iOS arm64/arm64e 动态框架；在 `+load` 时校验 `ReSignAppGroupMappings` 并 swizzle `NSFileManager` 容器路径与 `NSUserDefaults` suite 访问 |

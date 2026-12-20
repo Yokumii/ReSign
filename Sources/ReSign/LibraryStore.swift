@@ -31,13 +31,21 @@ struct LibraryStore {
     }
 
     func sourceURL(for app: ManagedApp) throws -> URL {
-        guard app.ipaFilename == URL(fileURLWithPath: app.ipaFilename).lastPathComponent,
-              app.ipaFilename.hasSuffix(".ipa") else { throw ReSignError("IPA 缓存路径无效。") }
-        return ipaDirectory.appendingPathComponent(app.ipaFilename)
+        try ipaURL(filename: app.ipaFilename)
+    }
+
+    func ipaURL(filename: String) throws -> URL {
+        guard filename == URL(fileURLWithPath: filename).lastPathComponent,
+              filename.hasSuffix(".ipa") else { throw ReSignError("IPA 缓存路径无效。") }
+        return ipaDirectory.appendingPathComponent(filename)
     }
 
     func iconURL(for app: ManagedApp) throws -> URL {
         let source = try sourceURL(for: app)
         return iconDirectory.appendingPathComponent(source.deletingPathExtension().lastPathComponent + ".png")
+    }
+
+    func guestIconURL(for guest: ContainerGuestApp) -> URL {
+        iconDirectory.appendingPathComponent("lc-\(guest.id.uuidString).png")
     }
 }

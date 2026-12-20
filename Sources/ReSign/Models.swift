@@ -61,6 +61,11 @@ struct ManagedApp: Codable, Identifiable {
     var lastUpdateError: String?
     var lastResolvedRelease: String?
     var previousIPAFilename: String?
+    var lastCertificateSerial: String?
+
+    var isContainerHost: Bool {
+        LiveContainerHost.matches(originalBundleID: originalBundleID)
+    }
 
     func isDue(at date: Date, leadHours: Int) -> Bool {
         guard failedAttempts < 5 else { return false }
@@ -131,11 +136,61 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 }
 
+struct ContainerGuestApp: Codable, Identifiable, Equatable, Sendable {
+    var id = UUID()
+    var deviceID: String
+    var hostAppID: UUID
+    var folderName: String
+    var name: String
+    var version: String
+    var buildVersion: String
+    var originalBundleID: String
+    var dataUUID: String?
+    var patchRevision: Int?
+    var signID: String?
+    var ipaFilename: String?
+    var previousIPAFilename: String?
+    var pendingPush = false
+    var lastPushedAt: Date?
+    var lastError: String?
+    var updateSource: AppUpdateSource?
+    var updateCandidates: [AppUpdateSource]?
+    var automaticUpdates: Bool?
+    var lastUpdateCheck: Date?
+    var lastUpdateError: String?
+    var lastResolvedRelease: String?
+}
+
 struct Library: Codable {
     var schemaVersion = 1
     var devices: [RememberedDevice] = []
     var apps: [ManagedApp] = []
+    var containerGuests: [ContainerGuestApp] = []
     var settings = AppSettings()
+
+    init(
+        schemaVersion: Int = 1,
+        devices: [RememberedDevice] = [],
+        apps: [ManagedApp] = [],
+        containerGuests: [ContainerGuestApp] = [],
+        settings: AppSettings = AppSettings()
+    ) {
+        self.schemaVersion = schemaVersion
+        self.devices = devices
+        self.apps = apps
+        self.containerGuests = containerGuests
+        self.settings = settings
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        devices = try container.decodeIfPresent([RememberedDevice].self, forKey: .devices) ?? []
+        apps = try container.decodeIfPresent([ManagedApp].self, forKey: .apps) ?? []
+        containerGuests =
+            try container.decodeIfPresent([ContainerGuestApp].self, forKey: .containerGuests) ?? []
+        settings = try container.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
+    }
 }
 
 enum JobStage: String {

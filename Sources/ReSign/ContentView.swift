@@ -5,7 +5,15 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @ObservedObject var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
+    private enum IPAImportTarget {
+        case standalone
+        case containerGuest(hostID: UUID)
+    }
+
     @State private var showingImporter = false
+    @State private var pendingImportTarget: IPAImportTarget?
+    @State private var guestPendingUninstall: ContainerGuestApp?
+    @State private var deleteGuestDataOnUninstall = false
     @State private var networkDevice: RememberedDevice?
 
     private var palette: ThemePalette { ThemePalette(colorScheme: colorScheme) }
@@ -36,14 +44,43 @@ struct ContentView: View {
                     .preferredColorScheme(model.effectiveAppearance.colorScheme)
             }
         }
+        .sheet(item: $model.exportCertificateHost) { host in
+            ExportCertificateView(model: model, host: host)
+                .preferredColorScheme(model.effectiveAppearance.colorScheme)
+        }
+        .sheet(item: $guestPendingUninstall) { guest in
+            UninstallGuestSheet(
+                guest: guest,
+                deleteData: $deleteGuestDataOnUninstall,
+                onConfirm: {
+                    let removeData = deleteGuestDataOnUninstall
+                    guestPendingUninstall = nil
+                    deleteGuestDataOnUninstall = false
+                    Task { await model.uninstallContainerGuest(guestID: guest.id, deleteData: removeData) }
+                },
+                onCancel: {
+                    guestPendingUninstall = nil
+                    deleteGuestDataOnUninstall = false
+                })
+                .preferredColorScheme(model.effectiveAppearance.colorScheme)
+        }
         .alert("ReSign", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("知道了", role: .cancel) { model.notice = nil }
         } message: { Text(model.notice ?? "") }
         .fileImporter(isPresented: $showingImporter,
                       allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .data]) { result in
+            let target = pendingImportTarget ?? .standalone
+            pendingImportTarget = nil
             switch result {
-            case .success(let url): Task { await model.importIPA(url) }
-            case .failure(let error): model.notice = error.localizedDescription
+            case .success(let url):
+                switch target {
+                case .standalone:
+                    Task { await model.importIPA(url) }
+                case .containerGuest(let hostID):
+                    Task { await model.importContainerGuestIPA(url, hostID: hostID) }
+                }
+            case .failure(let error):
+                model.notice = error.localizedDescription
             }
         }
     }
@@ -121,6 +158,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         statusBanners
                         appList
+                        containerSection
                         activityList
                     }
                     .padding(.horizontal, 26)
@@ -157,7 +195,10 @@ struct ContentView: View {
             ToolbarSpacer(.fixed)
 
             ToolbarItem(placement: .primaryAction) {
-                Button { showingImporter = true } label: {
+                Button {
+                    pendingImportTarget = .standalone
+                    showingImporter = true
+                } label: {
                     Label("导入 IPA", systemImage: "plus")
                         .labelStyle(.titleAndIcon)
                 }
@@ -196,7 +237,10 @@ struct ContentView: View {
             } description: {
                 Text("通过 USB 或局域网连接设备并登录账号，导入 IPA 后即可自动续签。局域网连接需先通过 USB 信任 Mac，并在 Finder 中开启“接入 Wi-Fi 时显示此设备”。")
             } actions: {
-                Button { showingImporter = true } label: {
+                Button {
+                    pendingImportTarget = .standalone
+                    showingImporter = true
+                } label: {
                     Label("导入 IPA", systemImage: "plus")
                 }
                 .buttonStyle(.glassProminent)
@@ -211,6 +255,92 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var containerSection: some View {
+        let hosts = model.visibleContainerHosts
+        if !hosts.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(hosts) { host in
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 10) {
+                            Text("LiveContainer 容器 · \(host.name)")
+                                .font(.headline)
+                            Spacer(minLength: 8)
+                            GlassEffectContainer(spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Button("导出证书…") {
+                                        model.exportCertificateHost = host
+                                    }
+                                    .buttonStyle(.glass)
+                                    .buttonBorderShape(.capsule)
+                                    .controlSize(.small)
+                                    .disabled(model.isBusy || model.isLoggingIn)
+
+                                    Button("刷新列表") {
+                                        Task { await model.refreshContainerGuests(hostID: host.id) }
+                                    }
+                                    .buttonStyle(.glass)
+                                    .buttonBorderShape(.capsule)
+                                    .controlSize(.small)
+                                    .disabled(model.isBusy || model.isScanning || model.isLoggingIn)
+
+                                    Button("导入客体 IPA…") {
+                                        pendingImportTarget = .containerGuest(hostID: host.id)
+                                        showingImporter = true
+                                    }
+                                    .buttonStyle(.glassProminent)
+                                    .buttonBorderShape(.capsule)
+                                    .controlSize(.small)
+                                    .disabled(
+                                        model.isBusy || model.isScanning || model.isLoggingIn
+                                            || model.containerReadOnlyReasons[host.id] != nil)
+                                }
+                            }
+                        }
+
+                        if let reason = model.containerReadOnlyReasons[host.id] {
+                            StatusBanner(text: reason, symbol: "exclamationmark.triangle", tint: .orange)
+                        }
+
+                        let guests = model.containerGuests(for: host)
+                        if guests.isEmpty {
+                            Text("点击“刷新列表”读取容器内已安装的客体应用，或点击“导入客体 IPA…”通过全自动覆盖安装。更新前请在手机上关闭目标应用。")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(16)
+                                .themedCardSurface(cornerRadius: 16, palette: palette)
+                        } else {
+                            VStack(spacing: 12) {
+                                ForEach(guests) { guest in
+                                    ContainerGuestCard(
+                                        guest: guest,
+                                        model: model,
+                                        onBackup: { selectBackupFolder(for: guest) },
+                                        onUninstall: {
+                                            deleteGuestDataOnUninstall = false
+                                            guestPendingUninstall = guest
+                                        })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func selectBackupFolder(for guest: ContainerGuestApp) {
+        let panel = NSOpenPanel()
+        panel.title = "选择「\(guest.name)」数据备份目录"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        Task { await model.backupContainerGuestData(guestID: guest.id, to: destination) }
     }
 
     private var activityList: some View {
@@ -376,8 +506,18 @@ private struct AppCard: View {
             HStack(alignment: .top, spacing: 14) {
                 appIcon
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(app.name)
-                        .font(.headline)
+                    HStack(spacing: 8) {
+                        Text(app.name)
+                            .font(.headline)
+                        if app.isContainerHost {
+                            Text("容器宿主")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(palette.badgeBackground(.accentColor), in: Capsule())
+                        }
+                    }
                     Text("版本 \(app.version) · \(deviceName)")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -564,4 +704,183 @@ private struct AppCard: View {
     }
 
     private var deviceName: String { model.library.devices.first { $0.id == app.deviceID }?.name ?? "设备" }
+}
+
+private struct ContainerGuestCard: View {
+    let guest: ContainerGuestApp
+    @ObservedObject var model: AppModel
+    let onBackup: () -> Void
+    let onUninstall: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: ThemePalette { ThemePalette(colorScheme: colorScheme) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 14) {
+                guestIcon
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(guest.name)
+                        .font(.headline)
+                    Text("版本 \(guest.version) · \(guest.folderName)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text(guest.originalBundleID)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
+                }
+                Spacer(minLength: 12)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(guest.dataUUID == nil ? "待初始化数据" : "已关联容器")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(guest.dataUUID == nil ? Color.secondary : Color.green)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            palette.badgeBackground(guest.dataUUID == nil ? .secondary : .green),
+                            in: Capsule())
+                    if let pushed = guest.lastPushedAt {
+                        Text("推送：\(pushed.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if let error = guest.lastError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .themedWarningSurface(cornerRadius: 10, palette: palette)
+            }
+
+            HStack(spacing: 10) {
+                if let uuid = guest.dataUUID {
+                    Text("数据容器：\(uuid.prefix(8))…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("覆盖重推") {
+                            Task { await model.repushContainerGuest(guestID: guest.id) }
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .disabled(guest.ipaFilename == nil || model.isBusy || model.isScanning || model.isLoggingIn)
+
+                        Menu {
+                            Button("备份数据容器…", action: onBackup)
+                                .disabled(guest.dataUUID == nil || model.isScanning)
+                            if guest.previousIPAFilename != nil {
+                                Button("回滚上一份 IPA 并暂停更新") {
+                                    Task { await model.restorePreviousGuestIPA(guestID: guest.id) }
+                                }
+                                .disabled(model.isScanning)
+                            }
+                            Divider()
+                            Button("卸载应用…", role: .destructive, action: onUninstall)
+                                .disabled(model.isScanning)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: 24, height: 24)
+                                .contentShape(Circle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .disabled(model.isBusy || model.isLoggingIn)
+                        .opacity(model.isBusy || model.isLoggingIn ? 0.45 : 1)
+                        .accessibilityLabel("客体应用更多操作")
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .themedCardSurface(cornerRadius: 18, palette: palette)
+    }
+
+    private var guestIcon: some View {
+        Group {
+            if let image = model.containerGuestIcons[guest.id] {
+                Image(nsImage: image).resizable().scaledToFit()
+            } else {
+                ZStack {
+                    palette.iconPlaceholder
+                    Image(systemName: "shippingbox")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(width: 48, height: 48)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.iconBorder, lineWidth: 0.5))
+        .accessibilityHidden(true)
+    }
+}
+
+private struct UninstallGuestSheet: View {
+    let guest: ContainerGuestApp
+    @Binding var deleteData: Bool
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: ThemePalette { ThemePalette(colorScheme: colorScheme) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                Image(systemName: "trash")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .frame(width: 38, height: 38)
+                    .glassEffect(.regular.tint(Color.orange.opacity(palette.glassTintOpacity)), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("从容器卸载「\(guest.name)」？")
+                        .font(.title3.weight(.semibold))
+                    Text(guest.folderName)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Toggle("同时删除该应用的数据容器（不可恢复）", isOn: $deleteData)
+                .disabled(guest.dataUUID == nil)
+
+            Text(deleteData
+                 ? "将会删除应用包以及对应的 Documents/Data/Application 数据目录。"
+                 : "默认仅删除应用包，保留原数据容器与登录态，方便日后重装。")
+                .font(.caption)
+                .foregroundStyle(deleteData ? Color.orange : Color.secondary)
+
+            HStack {
+                Spacer()
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("取消", action: onCancel)
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.capsule)
+                            .keyboardShortcut(.cancelAction)
+
+                        Button("确认卸载", role: .destructive, action: onConfirm)
+                            .buttonStyle(.glassProminent)
+                            .buttonBorderShape(.capsule)
+                            .tint(.orange)
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 460)
+    }
 }
